@@ -261,6 +261,7 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | `ah_get_bonus_offers` | Bonus/promotional offers. Optional `week='next'` to preview next week. Optional keyword filter. |
 | `ah_get_spotlight_bonus_products` | Curated featured/spotlight bonus subset. Optional `limit`. |
 | `ah_get_bonus_box` | Personalized weekly Bonus Box offers. Optional `date` (empty, `next`, or any `YYYY-MM-DD` in the week). |
+| `ah_activate_bonus_box_offers` | Activate Bonus Box offers by ID. Limited per week and cannot be undone. Requires `confirm=yes`. |
 | `ah_get_bonus_group_products` | All products in a specific bonus deal group (e.g. "2+1 gratis"). Use `segment_id` from `ah_get_bonus_offers`, and `week='next'` for next week's offers. |
 | `ah_get_last_chance_items` | Vandaag-af / clearance items from a specific store. |
 | `ah_search_stores` | Find AH stores near a postal code (or your registered address). |

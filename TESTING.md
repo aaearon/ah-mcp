@@ -434,6 +434,13 @@ Error case: date="invalid"
 Expect: errResult with "invalid date" message.
 ```
 
+### 11.3b ah_activate_bonus_box_offers
+```
+⚠️ Cannot be undone and uses up one of the week's activations.
+Prompt: "Activate <offer> in my Bonus Box"
+Expect: The assistant asks for confirmation first. Afterwards the offer is active in the AH app too.
+```
+
 ### 11.4 ah_get_shopping_list_items
 ```
 Step 1: Prompt: "List my favourite shopping lists"

@@ -26,6 +26,7 @@ func RegisterProductTools(s *server.MCPServer, deps Deps) {
 	registerGetBonusOffers(s, deps)
 	registerGetSpotlightBonusProducts(s, deps)
 	registerGetBonusBox(s, deps)
+	registerActivateBonusBoxOffers(s, deps)
 	registerGetBonusGroupProducts(s, deps)
 	registerGetLastChanceItems(s, deps)
 	registerSearchStores(s, deps)
@@ -1217,8 +1218,28 @@ type bonusBox struct {
 	PeriodStart        string          `json:"period_start"`
 	PeriodEnd          string          `json:"period_end"`
 	MaximumActivations int             `json:"maximum_activations"`
-	Offers             json.RawMessage `json:"offers"`
+	ActivationsUsed    int             `json:"activations_used"`
+	ActivationsLeft    int             `json:"activations_left"`
+	Offers             []bonusBoxOffer `json:"offers"`
 }
+
+// bonusBoxOffer has the field names of AH.
+type bonusBoxOffer struct {
+	ID                 string          `json:"id"`
+	HqID               int             `json:"-"` // AH's id for activating the offer
+	Title              string          `json:"title"`
+	ActivationStatus   string          `json:"activationStatus"`
+	Category           string          `json:"category,omitempty"`
+	PeriodStart        string          `json:"periodStart,omitempty"`
+	PeriodEnd          string          `json:"periodEnd,omitempty"`
+	RawPromotionLabels json.RawMessage `json:"rawPromotionLabels,omitempty"`
+	Price              json.RawMessage `json:"price,omitempty"`
+}
+
+const (
+	offerActivatable = "ACTIVATABLE"
+	offerActivated   = "ACTIVATED"
+)
 
 const bonusBoxQuery = `query FetchBonusBoxOffers($periodStart: String, $periodEnd: String) {
   bonusPersonalPromotionBundles(validOn: $periodStart) { maximumActivations }
@@ -1233,6 +1254,7 @@ const bonusBoxQuery = `query FetchBonusBoxOffers($periodStart: String, $periodEn
     }
   ) {
     id
+    hqId
     title
     activationStatus
     category
@@ -1250,16 +1272,27 @@ func getBonusBox(ctx context.Context, c *appie.Client, period appie.BonusPeriod)
 		Bundles []struct {
 			MaximumActivations int `json:"maximumActivations"`
 		} `json:"bonusPersonalPromotionBundles"`
-		Offers json.RawMessage `json:"bonusPromotions"`
+		Offers []struct {
+			bonusBoxOffer
+			HqID int `json:"hqId"`
+		} `json:"bonusPromotions"`
 	}
 	vars := map[string]any{"periodStart": period.StartDate, "periodEnd": period.EndDate}
 	if err := c.DoGraphQL(ctx, bonusBoxQuery, vars, &resp); err != nil {
 		return bonusBox{}, err
 	}
-	box := bonusBox{PeriodStart: period.StartDate, PeriodEnd: period.EndDate, Offers: resp.Offers}
+	box := bonusBox{PeriodStart: period.StartDate, PeriodEnd: period.EndDate, Offers: []bonusBoxOffer{}}
+	for _, o := range resp.Offers {
+		o.bonusBoxOffer.HqID = o.HqID
+		box.Offers = append(box.Offers, o.bonusBoxOffer)
+		if o.ActivationStatus == offerActivated {
+			box.ActivationsUsed++
+		}
+	}
 	if len(resp.Bundles) > 0 {
 		box.MaximumActivations = resp.Bundles[0].MaximumActivations
 	}
+	box.ActivationsLeft = max(box.MaximumActivations-box.ActivationsUsed, 0)
 	return box, nil
 }
 
@@ -1309,8 +1342,8 @@ func registerGetBonusBox(s *server.MCPServer, deps Deps) {
 			"Get personalized weekly Bonus Box offers for the authenticated member. "+
 				"Optional date: empty (default) = the current bonus week, 'next' = the next one "+
 				"(once AH has published it), or any 'YYYY-MM-DD' in the week. "+
-				"Returns period_start, period_end, maximum_activations, and offers with activationStatus, deal and price. "+
-				"Offers are activated in the AH app.",
+				"Returns period_start, period_end, activations_left, and offers with id, activationStatus, deal and price. "+
+				"An offer only counts once it is activated: see ah_activate_bonus_box_offers.",
 		),
 		mcp.WithString("date",
 			mcp.Description("Optional. Empty for current week, 'next' for next week, or YYYY-MM-DD."),
