@@ -262,7 +262,7 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | Tool | Description |
 |---|---|
 | `ah_search_products` | Search up to 10 keywords at once; Dutch terms work best. `bonus=true` for products on bonus only. |
-| `ah_get_products` | Details of up to 20 products by ID. `include_nutritional_info=true` adds calories, fat, protein, etc. |
+| `ah_get_products` | Details of up to 20 products by ID, with an image URL. `include_nutritional_info=true` adds calories, fat, protein, etc. |
 | `ah_get_previously_bought` | Everything you bought before, online and in store. Optional `query`. |
 | `ah_get_frequent_items` | What you buy most, counted over online orders and store receipts of the last months, and how often. `due_only=true` for what is probably running out. |
 | `ah_get_bonus_offers` | Bonus offers of this week, or `week=next`. `previously_bought=true` for what you bought before, `spotlight=true` for AH's featured offers. |

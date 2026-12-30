@@ -31,7 +31,6 @@ const bonusGroupQuery = `query FetchBonusPromotionWithProducts($id: String, $per
         was { amount }
         promotionLabel { tiers { description } }
       }
-      imagePack { large { url } }
     }
   }
 }`
@@ -56,11 +55,6 @@ func getBonusGroupProducts(ctx context.Context, c *appie.Client, segmentID strin
 						} `json:"tiers"`
 					} `json:"promotionLabel"`
 				} `json:"priceV2"`
-				ImagePack []struct {
-					Large struct {
-						URL string `json:"url"`
-					} `json:"large"`
-				} `json:"imagePack"`
 			} `json:"products"`
 		} `json:"bonusPromotions"`
 	}
@@ -77,9 +71,6 @@ func getBonusGroupProducts(ctx context.Context, c *appie.Client, segmentID strin
 			}
 			if tiers := p.PriceV2.PromotionLabel.Tiers; len(tiers) > 0 {
 				product.BonusMechanism = tiers[0].Description
-			}
-			if len(p.ImagePack) > 0 {
-				product.Images = []appie.Image{{URL: p.ImagePack[0].Large.URL}}
 			}
 			products = append(products, product)
 		}

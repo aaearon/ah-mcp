@@ -20,7 +20,7 @@ func TestBonusGroupUsesTheWeek(t *testing.T) {
 			args["week"] = week
 		}
 		text, isErr := callTool(t, s, "ah_get_bonus_group_products", args)
-		if isErr || !strings.Contains(text, `"bonus_price":2`) || !strings.Contains(text, `"price":3`) || !strings.Contains(text, "2 voor 4") {
+		if isErr || !strings.Contains(text, `"bonus_price":2`) || !strings.Contains(text, `"price":3`) || !strings.Contains(text, "2 voor 4") || strings.Contains(text, "image_url") {
 			t.Errorf("week %q: %s", week, text)
 		}
 		if last := (*reqs)[len(*reqs)-1].Body; !strings.Contains(last, `"periodStart":"`+period+`"`) {

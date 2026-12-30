@@ -30,7 +30,6 @@ type productItem struct {
 	Unit           string  `json:"unit,omitempty"`
 	IsBonus        bool    `json:"is_bonus"`
 	BonusMechanism string  `json:"bonus_mechanism,omitempty"`
-	ImageURL       string  `json:"image_url,omitempty"`
 }
 
 func imageURL(p appie.Product) string {
@@ -46,7 +45,7 @@ func summarize(products []appie.Product) []productItem {
 		price, bonusPrice := prices(p)
 		items = append(items, productItem{
 			ID: p.ID, Title: p.Title, Price: price, BonusPrice: bonusPrice, Unit: p.UnitSize,
-			IsBonus: p.IsBonus, BonusMechanism: p.BonusMechanism, ImageURL: imageURL(p),
+			IsBonus: p.IsBonus, BonusMechanism: p.BonusMechanism,
 		})
 	}
 	return items
@@ -78,7 +77,7 @@ func registerSearchProducts(s *server.MCPServer, deps Deps) {
 			"Search Albert Heijn products by keyword, up to 10 keywords in one call. "+
 				"Dutch terms give the best results, e.g. 'melk' (milk), 'kaas' (cheese), 'kip' (chicken). "+
 				"Set bonus=true for products on bonus only. "+
-				"Returns the products per query with id, title, price (regular), bonus_price, unit, is_bonus, bonus_mechanism and image_url.",
+				"Returns the products per query with id, title, price (regular), bonus_price, unit, is_bonus and bonus_mechanism.",
 		),
 		mcp.WithArray("queries",
 			mcp.Required(),
@@ -155,7 +154,7 @@ func registerGetProducts(s *server.MCPServer, deps Deps) {
 		mcp.WithTitleAnnotation("Albert Heijn: Product Details"),
 		mcp.WithDescription(
 			"Get the details of one or more Albert Heijn products by ID, up to 20 in one call: "+
-				"brand, category, description, price, unit price, bonus, Nutri-Score and availability. "+
+				"brand, category, description, price, unit price, bonus, Nutri-Score, availability and image URL. "+
 				"Set include_nutritional_info=true for calories, fat, protein, etc. "+
 				"Get the IDs from ah_search_products.",
 		),
