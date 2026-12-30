@@ -1,15 +1,14 @@
+// The event types that clients can subscribe to: EventTypes, their schemas, and
+// what wraps a check and parses arguments for more than one event. The check of
+// each event, with its arguments, is in event_checks.go.
+
 package tools
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	appie "github.com/gwillem/appie-go"
@@ -17,12 +16,8 @@ import (
 	"github.com/aaearon/ah-mcp/events"
 )
 
-const (
-	maxWatchedProducts = 20
-	noOrderInterval    = 30 * time.Minute
-	orderInterval      = 5 * time.Minute // while there is an open order
-	receiptWindow      = 25              // receipts compared per check
-)
+// noOrderInterval is how often the order events are checked while there is no open order.
+const noOrderInterval = 30 * time.Minute
 
 // EventTypes returns the event types that clients can subscribe to.
 func EventTypes(deps Deps) []events.Type {
@@ -208,184 +203,4 @@ func decodeArgs(raw json.RawMessage, v any) error {
 
 func noArgs(raw json.RawMessage) (json.RawMessage, error) {
 	return json.RawMessage("{}"), decodeArgs(raw, &struct{}{})
-}
-
-type productEventArgs struct {
-	ProductIDs []int `json:"product_ids"`
-}
-
-func productArgs(raw json.RawMessage) (json.RawMessage, error) {
-	var args productEventArgs
-	if err := decodeArgs(raw, &args); err != nil {
-		return nil, err
-	}
-	slices.Sort(args.ProductIDs)
-	args.ProductIDs = slices.Compact(args.ProductIDs)
-	if n := len(args.ProductIDs); n == 0 || n > maxWatchedProducts || args.ProductIDs[0] < 1 {
-		return nil, fmt.Errorf("product_ids must hold 1 to %d product IDs", maxWatchedProducts)
-	}
-	return json.Marshal(args)
-}
-
-// counted is a state value with a version. The version makes a value that comes
-// back, such as a repeated deal, a new event.
-type counted struct {
-	n     int
-	value string
-}
-
-func parseCounted(s string) counted {
-	n, value, _ := strings.Cut(s, ":")
-	i, _ := strconv.Atoi(n)
-	return counted{i, value}
-}
-
-func (c counted) next(value string) counted {
-	if c.value == value {
-		return c
-	}
-	return counted{c.n + 1, value}
-}
-
-func (c counted) String() string { return strconv.Itoa(c.n) + ":" + c.value }
-
-func checkProducts(ctx context.Context, c *appie.Client, raw json.RawMessage, prev events.State) (events.Result, error) {
-	var args productEventArgs
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return events.Result{}, err
-	}
-	products, err := c.GetProductsByIDs(ctx, args.ProductIDs)
-	if err != nil {
-		return events.Result{}, err
-	}
-	res := events.Result{State: events.State{}}
-	for _, id := range args.ProductIDs {
-		key := strconv.Itoa(id)
-		old, known := prev[key]
-		if known {
-			res.State[key] = old // kept if AH leaves the product out this time
-		}
-		i := slices.IndexFunc(products, func(p appie.Product) bool { return p.ID == id })
-		if i < 0 {
-			continue
-		}
-		p := products[i]
-		deal := ""
-		if p.IsBonus {
-			deal = cmp.Or(p.BonusMechanism, "BONUS")
-		}
-		value := parseCounted(old).next(deal).String()
-		res.State[key] = value
-		if !known || value == old || deal == "" {
-			continue
-		}
-		data := map[string]any{"product_id": id, "title": p.Title, "bonus_mechanism": deal, "price": cmp.Or(p.Price.Was, p.Price.Now)}
-		if p.Price.Now > 0 {
-			data["bonus_price"] = p.Price.Now
-		}
-		res.Changes = append(res.Changes, events.Change{Key: key, Value: value, Time: time.Now(), Data: data})
-	}
-	return res, nil
-}
-
-func checkOrders(ctx context.Context, c *appie.Client, raw json.RawMessage, prev events.State) (events.Result, error) {
-	var args orderEventArgs
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return events.Result{}, err
-	}
-	orders, err := c.GetFulfillments(ctx)
-	if err != nil {
-		return events.Result{}, err
-	}
-	open := len(orders)
-	if len(prev) > 0 { // an order that was open may have closed
-		closed, err := c.GetFulfillments(ctx, appie.WithStatus(appie.FulfillmentClosed))
-		if err != nil {
-			return events.Result{}, err
-		}
-		orders = append(orders, closed...)
-	}
-	res := events.Result{State: events.State{}}
-	if open > 0 {
-		res.Next = orderInterval
-	}
-	for i, o := range orders {
-		key := strconv.Itoa(o.OrderID)
-		old, known := prev[key]
-		isOpen := i < open
-		if !isOpen && !known {
-			continue // history
-		}
-		before := parseCounted(old)
-		value := before.next(o.Status).String()
-		if isOpen {
-			res.State[key] = value
-		}
-		if prev == nil || value == old || len(args.Statuses) > 0 && !slices.Contains(args.Statuses, o.Status) {
-			continue
-		}
-		data := map[string]any{"order_id": o.OrderID, "status": o.Status}
-		if known {
-			data["previous_status"] = before.value
-		}
-		if o.Delivery.Slot.Date != "" {
-			data["delivery_date"] = o.Delivery.Slot.Date
-		}
-		if o.Delivery.Slot.TimeDisplay != "" {
-			data["time_window"] = o.Delivery.Slot.TimeDisplay
-		}
-		res.Changes = append(res.Changes, events.Change{Key: key, Value: value, Time: time.Now(), Data: data})
-	}
-	return res, nil
-}
-
-func checkReceipts(ctx context.Context, c *appie.Client, _ json.RawMessage, prev events.State) (events.Result, error) {
-	res := events.Result{State: events.State{}}
-	oldest := ""
-	for _, date := range prev {
-		if oldest == "" || date < oldest {
-			oldest = date
-		}
-	}
-	overlap := false
-	n := 0
-	for r, err := range c.Receipts(ctx) { // newest first
-		if err != nil {
-			return events.Result{}, err
-		}
-		if n++; n > receiptWindow {
-			break
-		}
-		at := parseReceiptDate(r.Date)
-		date := at.UTC().Format(time.RFC3339)
-		res.State[r.TransactionID] = date
-		if _, known := prev[r.TransactionID]; known {
-			overlap = true
-			continue
-		}
-		// An older receipt can move into the window when another one is deleted.
-		if prev == nil || date < oldest {
-			continue
-		}
-		res.Changes = append(res.Changes, events.Change{
-			Key: r.TransactionID, Value: date, ID: r.TransactionID, Time: at,
-			Data: map[string]any{"receipt_id": r.TransactionID, "date": r.Date, "total_amount": r.TotalAmount},
-		})
-	}
-	slices.Reverse(res.Changes)
-	// No known receipt left: too many new ones, or another account logged in.
-	res.Gap = len(prev) > 0 && !overlap
-	return res, nil
-}
-
-// parseReceiptDate parses a receipt date, which AH sends with or without a zone.
-func parseReceiptDate(s string) time.Time {
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t
-	}
-	loc := amsterdam()
-	if t, err := time.ParseInLocation("2006-01-02T15:04:05", s, loc); err == nil {
-		return t
-	}
-	return time.Now() // still report the receipt
 }

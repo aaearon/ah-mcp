@@ -12,6 +12,113 @@ import (
 	"github.com/aaearon/ah-mcp/events"
 )
 
+func bonusWeek(start, end string) string {
+	return fmt.Sprintf(`{"bonusStartDate":%q,"bonusEndDate":%q,"bonusFolderUrl":"https://folder.example/%s",
+	 "tabs":[{"urlMetadataList":[{"bonusType":"NATIONAL","description":"Zuivel"},{"bonusType":"NATIONAL","description":"Vlees"}]}]}`, start, end, start)
+}
+
+func TestBonusWeekEvent(t *testing.T) {
+	f := newEventFixture(t)
+	const name = "bonus.week_published"
+	this, next := bonusWeek("2026-12-28", "2027-01-03"), bonusWeek("2027-01-04", "2027-01-10")
+	f.periods, f.filled = this, []string{"2026-12-28"}
+	res := f.check(t, name, `{}`, nil)
+	wantChanges(t, res)
+	f.periods = this + "," + next // AH shows the week, but its offers follow later that day
+	res = f.check(t, name, `{}`, res.State)
+	wantChanges(t, res)
+	f.filled = append(f.filled, "2027-01-04")
+	res = f.check(t, name, `{}`, res.State)
+	wantChanges(t, res, `{"end_date":"2027-01-10","folder_url":"https://folder.example/2027-01-04","start_date":"2027-01-04"}`)
+	f.periods = next // the week begins
+	wantChanges(t, f.check(t, name, `{}`, res.State))
+}
+
+func TestProductEvent(t *testing.T) {
+	f := newEventFixture(t)
+	const name, args = "product.bonus_started", `{"product_ids":[2,1,2]}`
+	const melk, melkBonus = `{"webshopId":1,"title":"Melk","priceBeforeBonus":2}`, `{"webshopId":1,"title":"Melk","priceBeforeBonus":2,"currentPrice":1,"isBonus":true,"bonusMechanism":"1+1 GRATIS"}`
+	const kaas = `,{"webshopId":2,"title":"Kaas","priceBeforeBonus":5,"currentPrice":4,"isBonus":true}`
+	const want = `{"bonus_mechanism":"1+1 GRATIS","bonus_price":1,"price":2,"product_id":1,"title":"Melk"}`
+
+	f.products = melk + kaas
+	res := f.check(t, name, args, nil)
+	wantChanges(t, res) // Kaas was on bonus already
+	f.products = melkBonus + kaas
+	res = f.check(t, name, args, res.State)
+	wantChanges(t, res, want)
+	first := res.Changes[0].Value
+	f.products = kaas[1:] // AH leaves a product out
+	res = f.check(t, name, args, res.State)
+	wantChanges(t, res)
+	f.products = melk + kaas
+	res = f.check(t, name, args, res.State)
+	wantChanges(t, res) // the end of a deal is no event
+	f.products = melkBonus + kaas
+	res = f.check(t, name, args, res.State)
+	wantChanges(t, res, want)
+	if res.Changes[0].Value == first {
+		t.Error("the same deal in a later week must be a new event")
+	}
+
+	for _, bad := range []string{`{}`, `{"product_ids":[]}`, `{"product_ids":[0]}`, `{"product_ids":[1],"x":1}`, `{"product_ids":"1"}`} {
+		if _, err := f.types[name].ParseArgs(json.RawMessage(bad)); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
+	}
+}
+
+func order(id int, status string) string {
+	return fmt.Sprintf(`{"orderId":%d,"delivery":{"status":%q,"slot":{"date":"2027-01-02"}}}`, id, status)
+}
+
+func TestOrderEvent(t *testing.T) {
+	f := newEventFixture(t)
+	const name = "order.status_changed"
+	f.open, f.closed = order(1, "SUBMITTED"), order(9, "DELIVERED")
+	res := f.check(t, name, `{}`, nil)
+	wantChanges(t, res)
+	f.open = order(1, "REOPENED") + "," + order(2, "SUBMITTED")
+	res = f.check(t, name, `{}`, res.State)
+	wantChanges(t, res,
+		`{"delivery_date":"2027-01-02","order_id":1,"previous_status":"SUBMITTED","status":"REOPENED"}`,
+		`{"delivery_date":"2027-01-02","order_id":2,"status":"SUBMITTED"}`)
+	f.open, f.closed = order(2, "SUBMITTED"), order(1, "DELIVERED")+","+order(9, "DELIVERED")
+	res = f.check(t, name, `{}`, res.State)
+	wantChanges(t, res, `{"delivery_date":"2027-01-02","order_id":1,"previous_status":"REOPENED","status":"DELIVERED"}`)
+	wantChanges(t, f.check(t, name, `{}`, res.State))
+
+	// The first order ever is an event too.
+	f.open, f.closed = "", ""
+	res = f.check(t, name, `{}`, nil)
+	f.open = order(3, "SUBMITTED")
+	wantChanges(t, f.check(t, name, `{}`, res.State), `{"delivery_date":"2027-01-02","order_id":3,"status":"SUBMITTED"}`)
+}
+
+func receipt(id, date string) string {
+	return fmt.Sprintf(`{"id":%q,"dateTime":%q,"totalAmount":{"amount":3.5}}`, id, date)
+}
+
+func TestReceiptEvent(t *testing.T) {
+	f := newEventFixture(t)
+	const name = "receipt.created"
+	b, c, d := receipt("b", "2026-12-20T10:00:00"), receipt("c", "2026-12-21T10:00:00"), receipt("d", "2026-12-22T10:00:00")
+	f.receipts = b
+	res := f.check(t, name, `{}`, nil)
+	wantChanges(t, res)
+	f.receipts = d + "," + c + "," + b
+	res = f.check(t, name, `{}`, res.State)
+	wantChanges(t, res,
+		`{"date":"2026-12-21T10:00:00","receipt_id":"c","total_amount":3.5}`,
+		`{"date":"2026-12-22T10:00:00","receipt_id":"d","total_amount":3.5}`)
+	f.receipts = d + "," + b + "," + receipt("a", "2026-12-01T10:00:00") // c deleted, a moves up
+	wantChanges(t, f.check(t, name, `{}`, res.State))
+	f.receipts = receipt("z", "2026-12-30T10:00:00") // another account
+	if res = f.check(t, name, `{}`, res.State); !res.Gap {
+		t.Error("no known receipt left, want a gap")
+	}
+}
+
 func TestOrderEventStatuses(t *testing.T) {
 	f := newEventFixture(t)
 	const name, args = "order.status_changed", `{"statuses":["DELIVERED"]}`
