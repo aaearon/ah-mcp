@@ -60,6 +60,24 @@ const (
 )
 
 // Dialect is a version of the extension. It decides what a client receives.
+// [Config.Dialect] tells the dialect of a request; ah-mcp takes [OpenAI] for the
+// OAuth clients of chatgpt.com (eventsDialect in main.go).
+//
+// [OpenAI] differs from [Current] in that
+//   - over HTTP, the error codes in draftCodes replace those of the published
+//     extension in the error response to a request (translate);
+//   - events/list offers webhook delivery only, or none without webhooks. A poll or
+//     stream request is still answered;
+//   - events/unsubscribe succeeds if there is no such subscription, instead of
+//     reporting NotFound;
+//   - the webhook-id of an event's webhook message is the eventId, instead of a
+//     random ID per message;
+//   - a webhook gets no "gap" or "terminated" message, which are only logged.
+//     Verification is sent in both.
+//
+// The last two follow the dialect of the webhook, which is fixed when it is created
+// and stored with it: a refresh does not change it. The others follow the dialect of
+// the request.
 type Dialect string
 
 const (

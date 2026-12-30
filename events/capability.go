@@ -9,6 +9,8 @@ import (
 
 // serveWithCapability lets next answer a discovery request, and adds the "events"
 // capability to the answer. mcp-go can only declare extensions.
+// ChatGPT needs it, but [Server.HTTP] calls this for every client, whatever its
+// [Dialect], if webhooks are on.
 func serveWithCapability(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	b := &bufferedResponse{ResponseWriter: w}
 	next.ServeHTTP(b, r)
