@@ -29,6 +29,7 @@ type frequentParams struct {
 	source   string // "all", "online" or "in_store"
 	minCount int
 	limit    int
+	dueOnly  bool
 }
 
 type frequentProduct struct {
@@ -38,6 +39,9 @@ type frequentProduct struct {
 	OnlineCount    int    `json:"online_count"`
 	InStoreCount   int    `json:"in_store_count"`
 	LastBoughtDate string `json:"last_bought_date"`
+	IntervalDays   int    `json:"interval_days,omitempty"`
+	DaysSinceLast  int    `json:"days_since_last"`
+	Due            *bool  `json:"due,omitempty"` // nil if the interval is unknown
 }
 
 type frequentResult struct {
@@ -69,14 +73,18 @@ func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 				"Use it for staples and shopping list suggestions. "+
 				"Reads open orders, at most the %d most recent past orders and at most %d in-store receipts. "+
 				"ah_get_previously_bought lists everything ever bought without counts; "+
-				"ah_get_bonus_offers with previously_bought=true shows which of them are on bonus.",
+				"ah_get_bonus_offers with previously_bought=true shows which of them are on bonus. "+
+				"due=true estimates from purchase dates, not stock, that a product is running out: "+
+				"its usual interval has passed, but not more than 3 times (then it is probably no longer wanted).",
 			maxPastOrders, maxFrequentReceipts,
 		)),
-		mcp.WithInteger("months", mcp.Description("How many months back to look, 1-12 (default 3)")),
+		mcp.WithInteger("months", mcp.Description("How many months back to look, 1-12 (default 3); a longer period gives better interval estimates")),
 		mcp.WithString("source", mcp.Enum("all", "online", "in_store"),
 			mcp.Description("Which purchases to count (default all)")),
 		mcp.WithInteger("min_count", mcp.Description("Minimum number of orders and receipts a product must appear in (default 3)")),
 		mcp.WithInteger("limit", mcp.Description("Maximum number of products, 1-200 (default 50)")),
+		mcp.WithBoolean("due_only", mcp.DefaultBool(false),
+			mcp.Description("Only products with due=true, most overdue first (default false)")),
 	)
 	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		p := frequentParams{
@@ -85,16 +93,13 @@ func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 			// min_order_count is the old name of min_count.
 			minCount: req.GetInt("min_count", req.GetInt("min_order_count", 3)),
 			limit:    min(max(req.GetInt("limit", 50), 1), 200),
+			dueOnly:  req.GetBool("due_only", false),
 		}
 		if !slices.Contains([]string{"all", "online", "in_store"}, p.source) {
 			return errResult(fmt.Sprintf("Invalid source %q: use all, online or in_store", p.source)), nil
 		}
 
-		loc, err := time.LoadLocation("Europe/Amsterdam")
-		if err != nil {
-			loc = time.UTC
-		}
-		res, err := collectFrequentItems(ctx, c, p, time.Now().In(loc))
+		res, err := collectFrequentItems(ctx, c, p, time.Now().In(amsterdam()))
 		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get purchases: %v", err)), nil
 		}
@@ -146,8 +151,9 @@ func collectFrequentItems(ctx context.Context, c *appie.Client, p frequentParams
 		return nil, errors.Join(failures...)
 	}
 
-	res.Products = countPurchases(purchases, p.minCount, p.limit)
+	res.Products = countPurchases(purchases, p, dutchDate(today))
 	nameStoreProducts(ctx, c, res.Products)
+	sortProducts(res.Products, p.dueOnly) // names may have changed
 	return res, nil
 }
 
@@ -288,8 +294,9 @@ func orderProducts(ctx context.Context, c *appie.Client, orderID int, open bool)
 }
 
 // countPurchases counts in how many purchases each product occurs and returns
-// the most frequent ones. Lines without a product id are grouped by name.
-func countPurchases(purchases []purchase, minCount, limit int) []frequentProduct {
+// the most frequent ones, or with p.dueOnly the most overdue ones. Lines without
+// a product id are grouped by name.
+func countPurchases(purchases []purchase, p frequentParams, today string) []frequentProduct {
 	type key struct {
 		id   int
 		text string
@@ -298,12 +305,13 @@ func countPurchases(purchases []purchase, minCount, limit int) []frequentProduct
 		frequentProduct
 		title, till         string // latest names, online and in store
 		titleDate, tillDate string
+		dates               []string
 	}
 	products := map[key]*stats{}
 
-	for _, p := range purchases {
+	for _, bought := range purchases {
 		seen := map[key]bool{}
-		for _, line := range p.lines {
+		for _, line := range bought.lines {
 			k := key{id: line.productID}
 			if k.id == 0 {
 				k.text = strings.ToLower(line.name)
@@ -322,29 +330,85 @@ func countPurchases(purchases []purchase, minCount, limit int) []frequentProduct
 				products[k] = s
 			}
 			s.Count++
-			s.LastBoughtDate = max(s.LastBoughtDate, p.date)
+			s.LastBoughtDate = max(s.LastBoughtDate, bought.date)
+			s.dates = append(s.dates, bought.date)
 			name, date := &s.title, &s.titleDate
-			if p.inStore {
+			if bought.inStore {
 				s.InStoreCount++
 				name, date = &s.till, &s.tillDate
 			} else {
 				s.OnlineCount++
 			}
-			if line.name != "" && (*name == "" || p.date > *date) {
-				*name, *date = line.name, p.date
+			if line.name != "" && (*name == "" || bought.date > *date) {
+				*name, *date = line.name, bought.date
 			}
 		}
 	}
 
 	results := []frequentProduct{}
 	for _, s := range products {
-		if s.Count >= minCount {
-			s.ProductName = cmp.Or(s.title, s.till, strconv.Itoa(s.ProductID))
-			results = append(results, s.frequentProduct)
+		if s.Count < p.minCount {
+			continue
 		}
+		interval, since, due := cadence(s.dates, today)
+		if p.dueOnly && !due {
+			continue
+		}
+		s.ProductName = cmp.Or(s.title, s.till, strconv.Itoa(s.ProductID))
+		s.IntervalDays, s.DaysSinceLast = interval, since
+		if interval > 0 {
+			s.Due = &due
+		}
+		results = append(results, s.frequentProduct)
 	}
-	sortFrequent(results)
-	return results[:min(len(results), limit)]
+	sortProducts(results, p.dueOnly)
+	return results[:min(len(results), p.limit)]
+}
+
+// cadence derives from the YYYY-MM-DD dates of the purchases of a product the
+// median number of days between them (0 if there are fewer than 3 distinct
+// dates), the days since the last one, and whether the product is due: the
+// interval has passed, but not more than 3 times.
+func cadence(dates []string, today string) (interval, since int, due bool) {
+	days := slices.Compact(slices.Sorted(slices.Values(dates)))
+	if len(days) == 0 {
+		return 0, 0, false
+	}
+	since = max(daysBetween(days[len(days)-1], today), 0)
+	if len(days) < 3 {
+		return 0, since, false
+	}
+	gaps := make([]int, len(days)-1)
+	for i := range gaps {
+		gaps[i] = daysBetween(days[i], days[i+1])
+	}
+	slices.Sort(gaps)
+	// The mean of the two middle gaps, rounded half up.
+	interval = (gaps[(len(gaps)-1)/2] + gaps[len(gaps)/2] + 1) / 2
+	return interval, since, since >= interval && since <= 3*interval
+}
+
+// daysBetween counts the days from one YYYY-MM-DD date to another.
+func daysBetween(from, to string) int {
+	a, _ := time.Parse(time.DateOnly, from)
+	b, _ := time.Parse(time.DateOnly, to)
+	return int(b.Sub(a).Hours() / 24)
+}
+
+// sortProducts sorts by how often a product was bought, or with dueOnly by how
+// overdue it is: days since the last purchase relative to the interval.
+func sortProducts(products []frequentProduct, dueOnly bool) {
+	if !dueOnly {
+		sortFrequent(products)
+		return
+	}
+	slices.SortFunc(products, func(a, b frequentProduct) int {
+		return cmp.Or(
+			cmp.Compare(b.DaysSinceLast*a.IntervalDays, a.DaysSinceLast*b.IntervalDays),
+			cmp.Compare(a.ProductName, b.ProductName),
+			cmp.Compare(a.ProductID, b.ProductID),
+		)
+	})
 }
 
 func sortFrequent(products []frequentProduct) {
@@ -381,5 +445,4 @@ func nameStoreProducts(ctx context.Context, c *appie.Client, products []frequent
 			products[i].ProductName = cmp.Or(titles[p.ProductID], p.ProductName)
 		}
 	}
-	sortFrequent(products)
 }

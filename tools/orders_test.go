@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -154,12 +155,13 @@ func TestFrequentItems(t *testing.T) {
 	if isErr {
 		t.Fatal(text)
 	}
+	notDue := false
 	want := []frequentProduct{
-		{ProductName: "P30", ProductID: 30, Count: 13, OnlineCount: 13, LastBoughtDate: day(2)},
-		{ProductName: "P10", ProductID: 10, Count: 12, OnlineCount: 12, LastBoughtDate: day(-18)},
-		{ProductName: "P20", ProductID: 20, Count: 12, OnlineCount: 12, LastBoughtDate: day(-18)},
+		{ProductName: "P30", ProductID: 30, Count: 13, OnlineCount: 13, LastBoughtDate: day(2), IntervalDays: 1, Due: &notDue},
+		{ProductName: "P10", ProductID: 10, Count: 12, OnlineCount: 12, LastBoughtDate: day(-18), IntervalDays: 1, DaysSinceLast: 18, Due: &notDue},
+		{ProductName: "P20", ProductID: 20, Count: 12, OnlineCount: 12, LastBoughtDate: day(-18), IntervalDays: 1, DaysSinceLast: 18, Due: &notDue},
 	}
-	if got := decode[frequentResult](t, text).Products; !slices.Equal(got, want) {
+	if got := decode[frequentResult](t, text).Products; !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	if p := peak.Load(); p < 2 || p > 5 {
