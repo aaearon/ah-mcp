@@ -282,6 +282,66 @@ func (p *nextWeekBonusProduct) toAppieProduct() appie.Product {
 	}
 }
 
+// appendSectionProducts appends the offers of a bonus section to products,
+// skipping those already in seen. A group without products is an offer itself.
+func appendSectionProducts(products []appie.Product, seen map[string]bool, sec nextWeekSection) []appie.Product {
+	add := func(key string, p appie.Product) {
+		if !seen[key] {
+			seen[key] = true
+			products = append(products, p)
+		}
+	}
+	addProduct := func(p appie.Product) { add(fmt.Sprintf("%d:%s", p.ID, p.Title), p) }
+	for _, item := range sec.BonusGroupOrProducts {
+		if item.Product != nil {
+			addProduct(item.Product.toAppieProduct())
+			continue
+		}
+		if item.BonusGroup == nil {
+			continue
+		}
+		if len(item.BonusGroup.Products) > 0 {
+			for _, gp := range item.BonusGroup.Products {
+				addProduct(gp.toAppieProduct())
+			}
+			continue
+		}
+		add("0:"+item.BonusGroup.SegmentDescription, appie.Product{
+			Title:          item.BonusGroup.SegmentDescription,
+			Category:       item.BonusGroup.Category,
+			BonusMechanism: item.BonusGroup.DiscountDescription,
+			IsBonus:        true,
+			BonusSegmentID: item.BonusGroup.ID,
+			Price: appie.Price{
+				Now: item.BonusGroup.ExampleForPrice,
+				Was: item.BonusGroup.ExampleFromPrice,
+			},
+		})
+	}
+	return products
+}
+
+// getPreviouslyBoughtBonusProducts fetches the offers on products the member
+// bought before, for the current or the next period. This is the member's own
+// data, so it must not go into GlobalCache.
+func getPreviouslyBoughtBonusProducts(ctx context.Context, c *appie.Client, week string) ([]appie.Product, error) {
+	period, err := getBonusPeriod(ctx, c, strings.TrimPrefix(week, "current"))
+	if err != nil {
+		return nil, fmt.Errorf("get bonus period: %w", err)
+	}
+	params := url.Values{}
+	params.Set("application", "AHWEBSHOP")
+	params.Set("date", period.StartDate)
+	path := "/mobile-services/bonuspage/v2/section/previously-bought?" + params.Encode()
+	var sec nextWeekSection
+	if err := withRetry(ctx, "ah_get_bonus_offers", func() error {
+		return c.DoRequest(ctx, "GET", path, nil, &sec)
+	}); err != nil {
+		return nil, fmt.Errorf("get previously bought section: %w", err)
+	}
+	return appendSectionProducts(nil, map[string]bool{}, sec), nil
+}
+
 // getNextWeekBonusProducts fetches bonus offers for the upcoming bonus period
 // by calling the metadata endpoint to discover next week's NATIONAL categories
 // and then aggregating each section with date={periodStart}. Returns the
@@ -339,47 +399,7 @@ func getNextWeekBonusProducts(ctx context.Context, c *appie.Client) (products []
 				continue
 			}
 			succeeded++
-			for _, item := range sec.BonusGroupOrProducts {
-				if item.Product != nil {
-					p := item.Product.toAppieProduct()
-					key := fmt.Sprintf("%d:%s", p.ID, p.Title)
-					if !seen[key] {
-						seen[key] = true
-						products = append(products, p)
-					}
-					continue
-				}
-				if item.BonusGroup == nil {
-					continue
-				}
-				if len(item.BonusGroup.Products) > 0 {
-					for _, gp := range item.BonusGroup.Products {
-						p := gp.toAppieProduct()
-						key := fmt.Sprintf("%d:%s", p.ID, p.Title)
-						if !seen[key] {
-							seen[key] = true
-							products = append(products, p)
-						}
-					}
-					continue
-				}
-				p := appie.Product{
-					Title:          item.BonusGroup.SegmentDescription,
-					Category:       item.BonusGroup.Category,
-					BonusMechanism: item.BonusGroup.DiscountDescription,
-					IsBonus:        true,
-					BonusSegmentID: item.BonusGroup.ID,
-					Price: appie.Price{
-						Now: item.BonusGroup.ExampleForPrice,
-						Was: item.BonusGroup.ExampleFromPrice,
-					},
-				}
-				key := "0:" + p.Title
-				if !seen[key] {
-					seen[key] = true
-					products = append(products, p)
-				}
-			}
+			products = appendSectionProducts(products, seen, sec)
 		}
 	}
 	if succeeded == 0 && len(errs) > 0 {
@@ -391,10 +411,15 @@ func getNextWeekBonusProducts(ctx context.Context, c *appie.Client) (products []
 func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_bonus_offers",
 		mcp.WithTitleAnnotation("Albert Heijn: Bonus Offers"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithDescription(
 			"Get Albert Heijn bonus/promotional offers. "+
 				"Use this (not ah_search_products) when the user asks what is on bonus/sale/discount. "+
 				"Defaults to the current week; pass week='next' to preview next week's bonus once AH publishes it (typically a few days before the period starts). "+
+				"For 'what that I usually buy is on bonus', set previously_bought=true: only offers on products the member bought before (AH's 'Eerder gekocht'). "+
 				"Supports optional keyword filter to find e.g. cheese on bonus: set query='kaas'. "+
 				"Group deals (e.g. '2+1 gratis', 'Alle yoghurt 25% korting') have id=0 and a non-empty bonus_segment_id — "+
 				"pass that, with the same week, to ah_get_bonus_group_products to see the individual products in the group. "+
@@ -408,6 +433,10 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 		),
 		mcp.WithString("week",
 			mcp.Description("'current' (default) or 'next' to preview next week's bonus offers"),
+		),
+		mcp.WithBoolean("previously_bought",
+			mcp.DefaultBool(false),
+			mcp.Description("Only offers on products the member bought before (default false)"),
 		),
 	)
 	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -430,7 +459,12 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 		}
 
 		var products []appie.Product
-		if week == "next" {
+		if req.GetBool("previously_bought", false) {
+			products, err = getPreviouslyBoughtBonusProducts(ctx, c, week)
+			if err != nil {
+				return errResult(fmt.Sprintf("Failed to get previously bought bonus offers: %v", err)), nil
+			}
+		} else if week == "next" {
 			// Cache by a static "next" key. The cached payload is replaced when
 			// the TTL expires; if AH rolls into a new period inside that window
 			// the data may briefly point at the just-passed week, which is
