@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -184,13 +185,93 @@ func addToMainShoppingList(ctx context.Context, c *appie.Client, quantities map[
 	return orderModeError(c.AddToShoppingList(ctx, items))
 }
 
+// pricedItem is an item of the list as ah_get_shopping_list shows it. Price is the
+// regular price of one.
+type pricedItem struct {
+	Position       int     `json:"position"`
+	ItemID         int     `json:"item_id,omitempty"`
+	Name           string  `json:"name"`
+	ProductID      int     `json:"product_id,omitempty"`
+	Quantity       int     `json:"quantity"`
+	Checked        bool    `json:"checked,omitempty"`
+	Unit           string  `json:"unit,omitempty"`
+	Price          float64 `json:"price,omitempty"`
+	BonusPrice     float64 `json:"bonus_price,omitempty"`
+	IsBonus        bool    `json:"is_bonus,omitempty"`
+	BonusMechanism string  `json:"bonus_mechanism,omitempty"`
+}
+
+// pricedList is the list with the cost of what is not ticked off yet.
+type pricedList struct {
+	Items           []pricedItem `json:"items"`
+	Total           float64      `json:"total"`
+	RegularTotal    float64      `json:"regular_total"`
+	TotalIsEstimate bool         `json:"total_is_estimate"`
+	Unpriced        int          `json:"unpriced"`
+}
+
+// priceShoppingList adds the prices of the products to the items and totals them.
+// It adds up in cents to keep floating point noise out of the totals.
+func priceShoppingList(items []mainListItem, products []appie.Product) pricedList {
+	byID := make(map[int]appie.Product, len(products))
+	for _, p := range products {
+		byID[p.ID] = p
+	}
+
+	list := pricedList{Items: make([]pricedItem, 0, len(items))}
+	var total, regularTotal int
+	for _, it := range items {
+		e := pricedItem{
+			Position:  it.Position,
+			ItemID:    it.ListItemID,
+			Name:      it.title(),
+			ProductID: it.ProductDetails.Product.WebshopID,
+			Quantity:  it.Quantity,
+			Checked:   it.StrikedThrough,
+		}
+		if p, ok := byID[e.ProductID]; ok && e.ProductID > 0 {
+			price, bonusPrice := prices(p)
+			e.Unit, e.Price, e.IsBonus, e.BonusMechanism = p.UnitSize, price, p.IsBonus, p.BonusMechanism
+			// AH can have no price for a multi-buy deal; appie-go then gives 0 or
+			// the regular price.
+			if bonusPrice > 0 && bonusPrice < price {
+				e.BonusPrice = bonusPrice
+			}
+		}
+		list.Items = append(list.Items, e)
+
+		switch {
+		case e.Checked:
+		case e.Price == 0:
+			list.Unpriced++
+		default:
+			regular := int(math.Round(e.Price * 100))
+			now := regular
+			if e.BonusPrice > 0 {
+				now = int(math.Round(e.BonusPrice * 100))
+			}
+			total += e.Quantity * now
+			regularTotal += e.Quantity * regular
+			list.TotalIsEstimate = list.TotalIsEstimate || e.IsBonus
+		}
+	}
+	list.Total, list.RegularTotal = float64(total)/100, float64(regularTotal)/100
+	return list
+}
+
 // --- ah_get_shopping_list ---
 
 func registerGetShoppingList(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_shopping_list",
 		readTool,
 		mcp.WithTitleAnnotation("Albert Heijn: View Shopping List"),
-		mcp.WithDescription("Get the contents of your Albert Heijn shopping list. Returns item names, quantities, and product IDs."),
+		mcp.WithDescription(
+			"Get the contents of your Albert Heijn shopping list: item names, quantities, product IDs, "+
+				"prices and bonus. total is the cost of what is still to be bought (not ticked off), "+
+				"regular_total the same without bonus; unpriced counts the items left out of both. "+
+				"With total_is_estimate the total only approximates multi-buy deals such as \"2+1 gratis\". "+
+				"For cheaper choices use ah_get_bonus_group_products or ah_search_products with bonus=true.",
+		),
 	)
 	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		// Read from the v2 shopping list endpoint — the same place AddToShoppingList
@@ -202,30 +283,17 @@ func registerGetShoppingList(s *server.MCPServer, deps Deps) {
 			return errResult(fmt.Sprintf("Failed to get shopping list: %v", err)), nil
 		}
 
-		if len(items) == 0 {
-			return mcp.NewToolResultText("Your shopping list is empty."), nil
+		var ids []int
+		for _, it := range items {
+			if id := it.ProductDetails.Product.WebshopID; id > 0 {
+				ids = append(ids, id)
+			}
 		}
-
-		type entry struct {
-			Position  int    `json:"position"`
-			ItemID    int    `json:"item_id,omitempty"`
-			Name      string `json:"name"`
-			ProductID int    `json:"product_id,omitempty"`
-			Quantity  int    `json:"quantity"`
-			Checked   bool   `json:"checked,omitempty"`
+		products, err := c.GetProductsByIDs(ctx, ids) // no request if ids is empty
+		if err != nil {
+			LogWarn("ah_get_shopping_list", "no prices: %v", err)
 		}
-		entries := make([]entry, 0, len(items))
-		for _, item := range items {
-			entries = append(entries, entry{
-				Position:  item.Position,
-				ItemID:    item.ListItemID,
-				Name:      item.title(),
-				ProductID: item.ProductDetails.Product.WebshopID,
-				Quantity:  item.Quantity,
-				Checked:   item.StrikedThrough,
-			})
-		}
-		return jsonResult(entries)
+		return jsonResult(priceShoppingList(items, products))
 	})
 }
 

@@ -193,12 +193,12 @@ func TestGetShoppingListOutput(t *testing.T) {
 	if isErr {
 		t.Fatal(text)
 	}
-	var got []map[string]any
+	var got map[string]any
 	if err := json.Unmarshal([]byte(text), &got); err != nil {
 		t.Fatal(err)
 	}
 	gotJSON, _ := json.Marshal(got)
-	want := `[{"checked":true,"item_id":5,"name":"Melk","position":1,"product_id":11,"quantity":2},{"name":"verse bloemen","position":0,"quantity":1}]`
+	want := `{"items":[{"checked":true,"item_id":5,"name":"Melk","position":1,"product_id":11,"quantity":2},{"name":"verse bloemen","position":0,"quantity":1}],"regular_total":0,"total":0,"total_is_estimate":false,"unpriced":1}`
 	if string(gotJSON) != want {
 		t.Errorf("got %s, want %s", gotJSON, want)
 	}
