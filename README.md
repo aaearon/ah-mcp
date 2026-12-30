@@ -291,7 +291,7 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | `ah_check_shopping_list_items` | Tick items off, or back on with `checked=false`. |
 | `ah_remove_from_shopping_list` | Remove products or free-text items. |
 | `ah_clear_shopping_list` | Remove everything. Requires `confirm=yes`. |
-| `ah_shopping_list_to_order` | Put the unticked products of the list in the cart. |
+| `ah_shopping_list_to_order` | Put the unticked products of the list in the cart. Replaces the quantity of products that are already in it. |
 
 ### Favourite lists
 
