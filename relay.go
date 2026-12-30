@@ -33,12 +33,12 @@ const (
 // and has no other way to log in for third parties. So the browser uses AH's login
 // page through this reverse proxy, which reads the code from AH's response.
 //
-// The relay listens only while a login is in progress, and answers only the browser
-// that opened the URL of that login.
+// The relay answers only the browser that opened the URL of a login in progress. It is
+// a handler of the MCP server, or, with a port, listens there during a login.
 type loginRelay struct {
-	host   string // public base URL
-	port   int
-	accept func(context.Context, *tokenFile) error // checks the account and stores the tokens
+	host   string                                  // public base URL
+	port   int                                     // 0: do not listen
+	accept func(context.Context, *tokenFile) error // stores the tokens
 
 	mu       sync.Mutex
 	sessions map[string]*loginSession
@@ -71,7 +71,7 @@ func (r *loginRelay) begin(onLogin func() string) (loginURL string, done <-chan 
 	if len(r.sessions) >= maxLoginSessions {
 		return "", nil, errors.New("too many logins in progress; try again in a few minutes")
 	}
-	if r.server == nil {
+	if r.port != 0 && r.server == nil {
 		listener, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", r.port))
 		if err != nil {
 			return "", nil, fmt.Errorf("start login server on port %d: %w", r.port, err)
@@ -192,9 +192,6 @@ func (s *loginSession) serveDone(w http.ResponseWriter, req *http.Request) {
 	page := struct{ Title, Text, Next string }{"Login successful", "You can close this tab and return to your AI assistant.", s.next}
 	if s.err != nil {
 		page.Title, page.Text = "Login failed", "Something went wrong at Albert Heijn. Close this tab and try again."
-		if errors.Is(s.err, errWrongAccount) {
-			page.Text = "This server belongs to another Albert Heijn account."
-		}
 		w.WriteHeader(http.StatusForbidden)
 	}
 	_ = loginDonePage.Execute(w, page)

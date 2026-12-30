@@ -26,11 +26,10 @@ Tool:   ah_login (call 2)
 Expect: "Login successful! Connected as <First> <Last>."
 ```
 
-### 1.2b Connect with OAuth (AH_ALLOWED_EMAIL set)
+### 1.2b Connect with OAuth (AH_MCP_BASE_URL is https)
 ```
 Action: Add https://<server>/mcp as a custom connector without a token, choose Connect, log in to AH.
 Expect: The client reports the connector as connected; ah_get_member_profile works without ah_login.
-Check:  Logging in with another AH account ends on "This server belongs to another Albert Heijn account."
 ```
 
 ### 1.3 Already logged in

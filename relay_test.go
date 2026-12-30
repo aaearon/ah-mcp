@@ -10,7 +10,6 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -82,9 +81,9 @@ func freePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-func startRelay(t *testing.T, allowedEmail, tokensPath string) *loginRelay {
+func startRelay(t *testing.T, tokensPath string) *loginRelay {
 	port := freePort(t)
-	r := newLoginRelay(fmt.Sprintf("http://127.0.0.1:%d", port), port, acceptLogin(allowedEmail, tokensPath))
+	r := newLoginRelay(fmt.Sprintf("http://127.0.0.1:%d", port), port, acceptLogin(tokensPath))
 	t.Cleanup(func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -119,7 +118,7 @@ func (b browser) get(url string) (int, string) {
 
 func TestLoginRelay(t *testing.T) {
 	_, tokens := startFakeLogin(t)
-	r := startRelay(t, "ME@example.com", tokens)
+	r := startRelay(t, tokens)
 	loginURL, done, err := r.begin(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -140,8 +139,8 @@ func TestLoginRelay(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if !IsAuthenticated(tokens) {
-		t.Error("tokens were not saved")
+	if !IsAuthenticated(tokens) || currentAccount(context.Background(), tokens) != "1" {
+		t.Error("tokens were not saved with their account")
 	}
 	if status, page := b.get(r.host + "/login/ingelogd"); status != 200 || !strings.Contains(page, "Login successful") {
 		t.Errorf("browser ends on %d %q", status, page)
@@ -153,9 +152,10 @@ func TestLoginRelay(t *testing.T) {
 	}
 }
 
-func TestLoginRelayRefusesOtherAccounts(t *testing.T) {
+func TestLoginRelayReportsFailure(t *testing.T) {
 	_, tokens := startFakeLogin(t)
-	r := startRelay(t, "someone@example.com", tokens)
+	r := startRelay(t, tokens)
+	r.accept = func(context.Context, *tokenFile) error { return errors.New("no") }
 	loginURL, done, err := r.begin(func() string { t.Error("login went on"); return "" })
 	if err != nil {
 		t.Fatal(err)
@@ -163,13 +163,10 @@ func TestLoginRelayRefusesOtherAccounts(t *testing.T) {
 	b := newBrowser(t)
 	b.get(loginURL)
 	b.get(r.host + "/login/ingelogd")
-	if err := <-done; !errors.Is(err, errWrongAccount) {
-		t.Errorf("got %v", err)
+	if err := <-done; err == nil {
+		t.Error("no error")
 	}
-	if _, err := os.Stat(tokens); err == nil {
-		t.Error("tokens of the other account were saved")
-	}
-	if status, page := b.get(r.host + "/callback"); status != 403 || !strings.Contains(page, "another Albert Heijn account") {
+	if status, page := b.get(r.host + "/callback"); status != 403 || !strings.Contains(page, "Login failed") {
 		t.Errorf("browser ends on %d %q", status, page)
 	}
 }
@@ -194,10 +191,10 @@ func TestRefresh(t *testing.T) {
 	}
 
 	f.refuse.Store(true)
-	if err := SaveTokens(tokens, &tokenFile{AccessToken: "old", RefreshToken: "dead"}); err != nil {
+	if err := SaveTokens(tokens, &tokenFile{AccessToken: "old", RefreshToken: "dead", MemberID: "1"}); err != nil {
 		t.Fatal(err)
 	}
-	if loggedIn(ctx, tokens) {
+	if currentAccount(ctx, tokens) != "" {
 		t.Error("a refused refresh token counts as logged in")
 	}
 	if err := SaveTokens(tokens, &tokenFile{AccessToken: "a", RefreshToken: "new"}); err != nil {
@@ -212,7 +209,6 @@ func TestRefresh(t *testing.T) {
 // 401, through discovery, registration, consent and the AH login, to a tool call.
 func TestConnect(t *testing.T) {
 	f, tokens := startFakeLogin(t)
-	relay := startRelay(t, "me@example.com", tokens)
 
 	mcpServer := server.NewMCPServer("test", "1")
 	mcpServer.AddTool(mcp.NewTool("hello"), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -221,15 +217,16 @@ func TestConnect(t *testing.T) {
 	var handler http.Handler
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	defer ts.Close()
+	relay := newLoginRelay(ts.URL, 0, acceptLogin(tokens)) // on the address of the MCP server
 	auth, err := oauth.New(oauth.Config{
 		BaseURL: ts.URL, MCPPath: "/mcp", StatePath: filepath.Join(t.TempDir(), "oauth.json"), Logf: t.Logf,
-		SignIn:   func(complete func() string) (string, error) { u, _, err := relay.begin(complete); return u, err },
-		SignedIn: func(ctx context.Context) bool { return loggedIn(ctx, tokens) },
+		SignIn:  func(complete func() string) (string, error) { u, _, err := relay.begin(complete); return u, err },
+		Account: func(ctx context.Context) string { return currentAccount(ctx, tokens) },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler = auth.Handler(server.NewStreamableHTTPServer(mcpServer, server.WithEndpointPath("/mcp")))
+	handler = auth.Handler(server.NewStreamableHTTPServer(mcpServer, server.WithEndpointPath("/mcp")), relay)
 
 	ctx := context.Background()
 	store := client.NewMemoryTokenStore()
@@ -272,8 +269,17 @@ func TestConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Request.URL.String(), relay.host) {
+	if resp.StatusCode != 200 || resp.Request.URL.Path != "/secure/oauth/authorize" {
 		t.Fatalf("consent leads to %d %s", resp.StatusCode, resp.Request.URL)
+	}
+	if _, page := b.get(ts.URL + "/r1NL1DA-S/any/path"); page != "AH page" {
+		t.Errorf("the login page cannot load its files: %q", page)
+	}
+	if status, _ := b.get(ts.URL + "/mcp"); status != 401 {
+		t.Errorf("during a login, /mcp answers %d", status)
+	}
+	if status, _ := newBrowser(t).get(ts.URL + "/login"); status != 404 {
+		t.Errorf("a stranger gets %d from the login page", status)
 	}
 	b.get(relay.host + "/login/ingelogd")
 	_, page = b.get(relay.host + "/login/ingelogd")
@@ -299,7 +305,7 @@ func TestConnect(t *testing.T) {
 
 	// The end of the AH login asks the client to connect again.
 	f.refuse.Store(true)
-	if err := SaveTokens(tokens, &tokenFile{AccessToken: "old", RefreshToken: "dead2"}); err != nil {
+	if err := SaveTokens(tokens, &tokenFile{AccessToken: "old", RefreshToken: "dead2", MemberID: "1"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.CallTool(ctx, call); err == nil {

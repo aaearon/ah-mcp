@@ -2,7 +2,8 @@
 // MCP authorization specification describes, so that clients such as claude.ai show
 // a Connect button. Signing in is left to [Config.SignIn].
 //
-// The server has a single user. Whoever completes the sign-in is that user.
+// The server has one signed-in account at a time. A client's tokens work only while
+// the account that it connected with is that account.
 package oauth
 
 import (
@@ -59,10 +60,10 @@ type Config struct {
 	// SignIn starts a sign-in and returns the URL to send the browser to. It calls
 	// complete after a successful sign-in, and sends the browser to the result.
 	SignIn func(complete func() string) (string, error)
-	// SignedIn reports whether the sign-in is still good. If it is not, clients are
-	// told to connect again.
-	SignedIn func(context.Context) bool
-	Logf     func(format string, args ...any)
+	// Account returns the ID of the account that is signed in now, or "". Clients
+	// that connected with another account are told to connect again.
+	Account func(context.Context) string
+	Logf    func(format string, args ...any)
 }
 
 // Server is the authorization server and the guard of the MCP endpoint.
@@ -84,6 +85,7 @@ type state struct {
 // grant is one connected client.
 type grant struct {
 	ClientID string               `json:"client_id"`
+	Account  string               `json:"account"`
 	LastUsed time.Time            `json:"last_used"`
 	Access   map[string]time.Time `json:"access"`  // hash → expiry
 	Refresh  map[string]refresh   `json:"refresh"` // by hash
@@ -96,6 +98,7 @@ type refresh struct {
 
 type authCode struct {
 	authRequest
+	account string
 	expires time.Time
 }
 
@@ -142,8 +145,9 @@ func (s *Server) save() error {
 	return os.Rename(tmp, s.StatePath)
 }
 
-// Handler serves the OAuth endpoints, and passes authorized requests on to next.
-func (s *Server) Handler(next http.Handler) http.Handler {
+// Handler serves the OAuth endpoints, and passes authorized requests for the MCP
+// endpoint on to mcp. Everything else goes to other, without authorization.
+func (s *Server) Handler(mcp, other http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+metadataPath, s.serveResourceMetadata)
 	mux.HandleFunc("GET "+metadataPath+s.MCPPath, s.serveResourceMetadata)
@@ -152,7 +156,8 @@ func (s *Server) Handler(next http.Handler) http.Handler {
 	mux.HandleFunc("GET /authorize", s.authorize)
 	mux.HandleFunc("POST /authorize", s.approve)
 	mux.HandleFunc("POST /token", s.token)
-	mux.Handle("/", s.guard(next))
+	mux.Handle(s.MCPPath, s.guard(mcp))
+	mux.Handle("/", other)
 	return mux
 }
 
@@ -187,7 +192,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		if !strings.EqualFold(scheme, "Bearer") {
 			token = ""
 		}
-		if s.isStatic(token) || s.isStatic(r.URL.Query().Get("token")) || s.validAccess(token) && s.SignedIn(r.Context()) {
+		if s.isStatic(token) || s.isStatic(r.URL.Query().Get("token")) || s.validAccess(r.Context(), token) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -204,16 +209,22 @@ func (s *Server) isStatic(token string) bool {
 	return s.StaticToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.StaticToken)) == 1
 }
 
-func (s *Server) validAccess(token string) bool {
+func (s *Server) validAccess(ctx context.Context, token string) bool {
+	account := s.accountOf(token)
+	return account != "" && account == s.Account(ctx)
+}
+
+// accountOf returns the account that an access token belongs to, or "".
+func (s *Server) accountOf(token string) string {
 	h := hash(token)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, g := range s.state.Grants {
-		if expires, ok := g.Access[h]; ok {
-			return time.Now().Before(expires)
+		if expires, ok := g.Access[h]; ok && time.Now().Before(expires) {
+			return g.Account
 		}
 	}
-	return false
+	return ""
 }
 
 // register handles dynamic client registration (RFC 7591). The client ID itself
@@ -438,11 +449,11 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) newCode(req authRequest) string {
-	code := newToken()
+	code, account := newToken(), s.Account(context.Background())
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	maps.DeleteFunc(s.codes, func(_ string, c authCode) bool { return time.Now().After(c.expires) })
-	s.codes[hash(code)] = authCode{req, time.Now().Add(codeTTL)}
+	s.codes[hash(code)] = authCode{req, account, time.Now().Add(codeTTL)}
 	return code
 }
 
@@ -461,11 +472,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	case "authorization_code":
 		s.exchangeCode(w, v)
 	case "refresh_token":
-		if !s.SignedIn(r.Context()) {
-			oauthError(w, http.StatusBadRequest, "invalid_grant", "the Albert Heijn login has ended")
-			return
-		}
-		s.exchangeRefresh(w, v)
+		s.exchangeRefresh(w, v, s.Account(r.Context()))
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "")
 	}
@@ -492,18 +499,18 @@ func (s *Server) exchangeCode(w http.ResponseWriter, v url.Values) {
 		})
 		delete(s.state.Grants, oldest)
 	}
-	g := &grant{ClientID: code.clientID, Access: map[string]time.Time{}, Refresh: map[string]refresh{}}
+	g := &grant{ClientID: code.clientID, Account: code.account, Access: map[string]time.Time{}, Refresh: map[string]refresh{}}
 	s.state.Grants[rand.Text()] = g
 	s.issue(w, g)
 }
 
-func (s *Server) exchangeRefresh(w http.ResponseWriter, v url.Values) {
+func (s *Server) exchangeRefresh(w http.ResponseWriter, v url.Values, account string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h, now := hash(v.Get("refresh_token")), time.Now()
 	for id, g := range s.state.Grants {
 		t, ok := g.Refresh[h]
-		if !ok || g.ClientID != v.Get("client_id") || now.After(t.Expires) {
+		if !ok || g.ClientID != v.Get("client_id") || g.Account == "" || g.Account != account || now.After(t.Expires) {
 			continue
 		}
 		if !t.Used.IsZero() && now.Sub(t.Used) > retryGrace {

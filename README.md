@@ -85,14 +85,13 @@ Requires Go 1.27.5+ (an older Go toolchain downloads it automatically).
 
 | Variable | Default | Description |
 |---|---|---|
-| `AH_CALLBACK_HOST` | `http://localhost:9876` | Base URL for the OAuth proxy. Users open this URL in their browser during login. Override to your server's public URL for remote deployments. |
+| `AH_CALLBACK_HOST` | `http://localhost:9876` | Not used with [OAuth](#connect-with-oauth), where the login page is on `AH_MCP_BASE_URL`. Base URL for the OAuth proxy. Users open this URL in their browser during login. Override to your server's public URL for remote deployments. |
 | `AH_CALLBACK_PORT` | `9876` | Port the temporary OAuth reverse-proxy server listens on. |
 | `AH_MCP_PORT` | `3000` | Port for the MCP HTTP server (`--transport sse` or `--transport streamable-http`). |
 | `AH_MCP_BASE_URL` | `http://localhost:3000` | Public base URL advertised to MCP clients. **Must be set for remote deployments** — otherwise clients receive a `localhost` URL they cannot reach. Example: `https://myserver.example.com` |
 | `AH_TOKENS_PATH` | `~/.config/ah-mcp/tokens.json` | Override the XDG token storage path. Directory is created automatically (mode `0700`). File is written with mode `0600`. |
 | `AH_REMOTE` | `false` | Set to `true` to enable remote mode (same as `--remote` flag). Disables automatic browser opening on login. |
-| `AH_MCP_TOKEN` | *(unset)* | Secret token required to access the HTTP server (`sse` and `streamable-http`), and to offer [events](#events) by webhook. When set, all requests must supply it via `Authorization: Bearer <token>` header or `?token=<token>` query parameter. Strongly recommended for public deployments, unless you use `AH_ALLOWED_EMAIL`. |
-| `AH_ALLOWED_EMAIL` | *(unset)* | E-mail address of your AH account. Turns on [Connect with OAuth](#connect-with-oauth) for `streamable-http`, and refuses logins of any other AH account. |
+| `AH_MCP_TOKEN` | *(unset)* | Secret token required to access the HTTP server (`sse` and `streamable-http`), and to offer [events](#events) by webhook. When set, all requests must supply it via `Authorization: Bearer <token>` header or `?token=<token>` query parameter. Optional on a public `streamable-http` server, where clients can [connect with OAuth](#connect-with-oauth); strongly recommended for a public `sse` server. |
 
 Copy `.env.example` to `.env` and uncomment lines you want to change.
 
@@ -139,24 +138,20 @@ No configuration needed for local use.
 
 ### Connect with OAuth
 
-With `AH_ALLOWED_EMAIL` set, clients show their own **Connect** button and you log in to Albert Heijn right there; there is no token to copy and no need for `ah_login`.
+If `AH_MCP_BASE_URL` starts with `https://`, the `streamable-http` server has OAuth: clients show their own **Connect** button and you log in to Albert Heijn right there; there is no token to copy and no need for `ah_login`.
 
-1. Start the server with a public `https` address for both the server and the login page:
-   ```env
-   AH_ALLOWED_EMAIL=you@example.com
-   AH_MCP_BASE_URL=https://ah-mcp.example.com
-   AH_CALLBACK_HOST=https://ah-login.example.com
-   ```
+1. Start the server with its public address, and let your reverse proxy send that host to `AH_MCP_PORT`:
    ```bash
-   ./ah-mcp --transport streamable-http --remote
+   AH_MCP_BASE_URL=https://ah-mcp.example.com ./ah-mcp --transport streamable-http --remote
    ```
-   Your reverse proxy must send the first host to `AH_MCP_PORT` and the second to `AH_CALLBACK_PORT`.
 2. Add `https://ah-mcp.example.com/mcp` as a custom connector, without a token, and choose Connect.
 3. Log in with your password (passkeys are tied to AH's own domain).
 
 How it works: AH only sends login codes to its own app, so it cannot be the login server for Claude. This server is the OAuth server instead, and passes AH's login page through to catch the code. Your password goes through your server but is not stored or logged. The login page answers only the browser that started the login, and only while it is in progress.
 
-Allowed clients: Claude, ChatGPT, Grok, and programs on the computer you log in from, such as Claude Code. Others need a line in `callbacks` in `oauth/oauth.go`. Connections are kept in `oauth.json` next to `tokens.json`, and end after 90 days without use. If the AH login ends, the client asks you to connect again. All clients share one AH account; the server is not multi-user.
+Allowed clients: Claude, ChatGPT, Grok, and programs on the computer you log in from, such as Claude Code. Others need a line in `callbacks` in `oauth/oauth.go`. Connections are kept in `oauth.json` next to `tokens.json`, and end after 90 days without use. If the AH login ends, the client asks you to connect again.
+
+The server uses one AH account at a time: the last one that logged in. Anyone who knows the address and has an AH account can connect, which replaces your login. They do not get to see your account, because a connection works only while the account it was made with is logged in; yours works again after you reconnect.
 
 ### Claude.ai (web) / Claude Desktop — Streamable HTTP with a fixed token
 
@@ -232,7 +227,6 @@ Add to your MCP config (usually `~/.codeium/windsurf/mcp_config.json` or `~/.cur
    ```
 3. Create `/home/ah-mcp/.env`:
    ```env
-   AH_CALLBACK_HOST=https://ah-mcp.example.com
    AH_MCP_BASE_URL=https://ah-mcp.example.com
    AH_MCP_PORT=3000
    AH_REMOTE=true
@@ -337,7 +331,7 @@ The server implements the [MCP Events extension](https://modelcontextprotocol.io
 |---|---|---|
 | Poll (`events/poll`) | `stdio`, `streamable-http` | |
 | Push (`events/stream`) | `stdio`, `streamable-http` | |
-| Webhook (`events/subscribe`) | `streamable-http` with `AH_MCP_TOKEN` or `AH_ALLOWED_EMAIL` | Public `https` callbacks only. Subscriptions last at most an hour unless refreshed, and are kept in memory. |
+| Webhook (`events/subscribe`) | `streamable-http` with OAuth or `AH_MCP_TOKEN` | Public `https` callbacks only. Subscriptions last at most an hour unless refreshed, and are kept in memory. |
 
 - You must be logged in, as for the tools.
 - AH has no event feed: the server compares AH's current state with the state in the client's cursor. If something changes twice between two checks, you get one event.
@@ -347,7 +341,7 @@ The server implements the [MCP Events extension](https://modelcontextprotocol.io
 ## Troubleshooting
 
 **403 "unexpected Host header"**
-Without `AH_MCP_TOKEN` or `AH_ALLOWED_EMAIL`, `streamable-http` accepts requests over loopback only for `localhost` and the host in `AH_MCP_BASE_URL`, to keep websites from reaching it through your browser. If a reverse proxy runs on the same machine, set `AH_MCP_BASE_URL` to the public URL, or set a token.
+Without OAuth and `AH_MCP_TOKEN`, `streamable-http` accepts requests over loopback only for `localhost` and the host in `AH_MCP_BASE_URL`, to keep websites from reaching it through your browser. If a reverse proxy runs on the same machine, set `AH_MCP_BASE_URL` to the public URL, or set a token.
 
 **Port conflict on 9876 or 3000**
 Change via `AH_CALLBACK_PORT` or `AH_MCP_PORT` in your `.env`.

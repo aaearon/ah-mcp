@@ -83,8 +83,13 @@ func main() {
 	}
 	s := server.NewMCPServer("Albert Heijn", version, opts...)
 
-	allowedEmail := os.Getenv("AH_ALLOWED_EMAIL")
-	relay := newLoginRelay(callbackHost, callbackPort, acceptLogin(allowedEmail, tokensPath))
+	baseURL := strings.TrimSuffix(envOr("AH_MCP_BASE_URL", fmt.Sprintf("http://localhost:%d", mcpPort)), "/")
+	// A public server has OAuth, and shows AH's login page on its own address.
+	useOAuth := *transport == "streamable-http" && strings.HasPrefix(baseURL, "https://")
+	if useOAuth {
+		callbackHost, callbackPort = baseURL, 0
+	}
+	relay := newLoginRelay(callbackHost, callbackPort, acceptLogin(tokensPath))
 
 	// Build dependency bundle.
 	deps := tools.Deps{
@@ -130,7 +135,6 @@ func main() {
 		}
 	case "sse", "":
 		addr := fmt.Sprintf(":%d", mcpPort)
-		baseURL := envOr("AH_MCP_BASE_URL", fmt.Sprintf("http://localhost:%d", mcpPort))
 		mcpToken := os.Getenv("AH_MCP_TOKEN")
 		fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] Starting SSE server on %s (version: %s, appie-go: %s, base URL: %s, auth: %v)\n",
 			addr, version, appieVer, baseURL, mcpToken != "")
@@ -146,21 +150,20 @@ func main() {
 		}
 	case "streamable-http":
 		addr := fmt.Sprintf(":%d", mcpPort)
-		baseURL := envOr("AH_MCP_BASE_URL", fmt.Sprintf("http://localhost:%d", mcpPort))
 		mcpToken := os.Getenv("AH_MCP_TOKEN")
 		fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] Starting Streamable HTTP server on %s (version: %s, appie-go: %s, base URL: %s, token auth: %v, OAuth: %v)\n",
-			addr, version, appieVer, baseURL, mcpToken != "", allowedEmail != "")
+			addr, version, appieVer, baseURL, mcpToken != "", useOAuth)
 		httpSrv := server.NewStreamableHTTPServer(s,
 			server.WithEndpointPath("/mcp"),
 			server.WithHeartbeatInterval(5*time.Second),
 			server.WithDisableLocalhostProtection(true), // rebindingGuard covers events/* too
 		)
 		principal := ""
-		if mcpToken != "" || allowedEmail != "" {
-			principal = "AH_MCP_TOKEN" // the owner of the AH account, however authenticated
+		if mcpToken != "" || useOAuth {
+			principal = "AH_MCP_TOKEN" // one caller: there is one AH account
 		}
 		handler := events.NewServer(tools.EventTypes(deps), principal, logEvents).HTTP("/mcp", httpSrv)
-		if allowedEmail != "" {
+		if useOAuth {
 			auth, err := oauth.New(oauth.Config{
 				BaseURL:     baseURL,
 				MCPPath:     "/mcp",
@@ -170,14 +173,14 @@ func main() {
 					loginURL, _, err := relay.begin(complete)
 					return loginURL, err
 				},
-				SignedIn: func(ctx context.Context) bool { return loggedIn(ctx, tokensPath) },
-				Logf:     func(format string, args ...any) { tools.LogWarn("oauth", format, args...) },
+				Account: func(ctx context.Context) string { return currentAccount(ctx, tokensPath) },
+				Logf:    func(format string, args ...any) { tools.LogWarn("oauth", format, args...) },
 			})
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] AH_ALLOWED_EMAIL turns on OAuth, but: %v\n", err)
+				fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] cannot set up OAuth: %v\n", err)
 				os.Exit(1)
 			}
-			handler = auth.Handler(handler)
+			handler = auth.Handler(handler, relay)
 		} else if mcpToken != "" {
 			handler = simpleAuthMiddleware(mcpToken, handler)
 		} else {

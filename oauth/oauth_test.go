@@ -26,25 +26,25 @@ type fixture struct {
 	t        *testing.T
 	s        *Server
 	h        http.Handler
-	signedIn bool
+	account  string
 	complete func() string
 }
 
 func newFixture(t *testing.T, statePath string) *fixture {
-	f := &fixture{t: t, signedIn: true}
+	f := &fixture{t: t, account: "me"}
 	s, err := New(Config{
 		BaseURL: base, MCPPath: "/mcp", StatePath: statePath, StaticToken: "static", Logf: t.Logf,
 		SignIn: func(complete func() string) (string, error) {
 			f.complete = complete
 			return "https://login.example.com/start", nil
 		},
-		SignedIn: func(context.Context) bool { return f.signedIn },
+		Account: func(context.Context) string { return f.account },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.s = s
-	f.h = s.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }))
+	f.h = s.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }), http.NotFoundHandler())
 	return f
 }
 
@@ -169,7 +169,22 @@ func TestGuard(t *testing.T) {
 	if got := f.do("POST", "/mcp?token="+tok.Access, "{}").Code; got != 401 {
 		t.Errorf("access token in the URL: got %d", got)
 	}
-	f.signedIn = false
+	f.account = "other" // someone else logs in, and connects a client
+	other := f.token(codeGrant(v, f.connect(v)))
+	if got := f.mcp(other.Access); got != 418 {
+		t.Errorf("other account: got %d", got)
+	}
+	if got := f.mcp(tok.Access); got != 401 {
+		t.Errorf("client of the previous account: got %d", got)
+	}
+	f.account = "me"
+	if got := f.mcp(other.Access); got != 401 {
+		t.Errorf("client of the other account reaches this one: got %d", got)
+	}
+	if got := f.token(refreshGrant(v, other.Refresh)); got.Error != "invalid_grant" {
+		t.Errorf("client of the other account reaches this one: got %+v", got)
+	}
+	f.account = ""
 	if got := f.mcp(tok.Access); got != 401 {
 		t.Errorf("after the AH login ended: got %d", got)
 	}
