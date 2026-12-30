@@ -120,6 +120,7 @@ func main() {
 	tools.RegisterOrderTools(s, deps)
 	tools.RegisterBasketTools(s, deps)
 	tools.RegisterMemberTools(s, deps)
+	tools.RegisterRecipeTools(s, deps)
 	tools.RegisterInfoTool(s, deps)
 
 	ctx := context.Background()
