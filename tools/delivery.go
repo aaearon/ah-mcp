@@ -20,10 +20,6 @@ const deliverySlotsQuery = `query($address: MemberAddressInput!) {
   }
 }`
 
-type ahAmount struct {
-	Amount float64 `json:"amount"`
-}
-
 type ahSlotDay struct {
 	Date          time.Time `json:"date"`
 	IsFullyBooked bool      `json:"isFullyBooked"`

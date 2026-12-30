@@ -18,7 +18,7 @@ func TestSearchProducts(t *testing.T) {
 		if strings.Contains(r.Path, "query=stuk") {
 			return 500, `{}`
 		}
-		return 200, `{"products":[{"webshopId":1,"title":"Kaas","priceBeforeBonus":5,"currentPrice":4,"isBonus":true,"bonusMechanism":"20%"},
+		return 200, `{"products":[{"webshopId":1,"title":"Kaas","priceBeforeBonus":5,"currentPrice":4,"isBonus":true,"bonusMechanism":"20%","images":[{"url":"https://ah/kaas.jpg"}]},
 		 {"webshopId":2,"title":"Melk","priceBeforeBonus":1.5}],"page":{"totalElements":2}}`
 	})
 	search := func(args map[string]any) ([]searchResult, bool) {
@@ -37,6 +37,10 @@ func TestSearchProducts(t *testing.T) {
 	}
 	if p := got[0].Products; len(p) != 2 || p[0].Price != 5 || p[0].BonusPrice != 4 || p[1].Price != 1.5 || p[1].IsBonus {
 		t.Errorf("got %+v", p)
+	}
+
+	if text, _ := callTool(t, s, "ah_search_products", map[string]any{"queries": []any{"kaas"}}); strings.Contains(text, "kaas.jpg") {
+		t.Errorf("a list must not spend tokens on image URLs: %s", text)
 	}
 
 	// A search for bonus products must not come from the cache of the general one.
@@ -66,7 +70,7 @@ func TestGetProducts(t *testing.T) {
 		if strings.Contains(r.Body, "tradeItem") {
 			return 200, `{"data":{"product":{"tradeItem":{"nutritions":[{"nutrients":[{"type":"FAT","name":"Vet","value":"3 g"}]}]}}}}`
 		}
-		return 200, `{"data":{"product":{"id":1,"title":"Melk","priceV2":{"now":{"amount":1},"was":{"amount":2},"discount":{"description":"1+1"}},"availability":{"online":{"status":"AVAILABLE"}}}}}`
+		return 200, `{"data":{"product":{"id":1,"title":"Melk","priceV2":{"now":{"amount":1},"was":{"amount":2},"discount":{"description":"1+1"}},"imagePack":[{"large":{"url":"https://ah/melk.jpg"}}],"availability":{"online":{"status":"AVAILABLE"}}}}}`
 	})
 	text, isErr := callTool(t, s, "ah_get_products", map[string]any{"product_ids": "[1, 2]"})
 	var got []map[string]any
@@ -75,6 +79,9 @@ func TestGetProducts(t *testing.T) {
 	}
 	if len(got) != 2 || got[0]["price"] != 2.0 || got[0]["bonus_price"] != 1.0 || got[1]["id"] != 2.0 || got[1]["error"] == nil {
 		t.Errorf("got %s", text)
+	}
+	if got[0]["image_url"] != "https://ah/melk.jpg" {
+		t.Errorf("no image: %s", text)
 	}
 	if strings.Contains(text, "nutritional_info") {
 		t.Errorf("nutrition was not asked: %s", text)

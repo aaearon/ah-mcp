@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	appie "github.com/gwillem/appie-go"
@@ -142,6 +143,14 @@ func RegisterOverviewTool(s *server.MCPServer, deps Deps) {
 	)
 	addTool(s, deps, tool, func(ctx context.Context, _ mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		var d overviewData
+		periods := sync.OnceValues(func() ([]bonusPeriod, error) { return getBonusPeriods(ctx, c) })
+		currentPeriod := func() (bonusPeriod, error) {
+			list, err := periods()
+			if err != nil {
+				return bonusPeriod{}, err
+			}
+			return pickBonusPeriod(list, "", dutchDate(time.Now()))
+		}
 		parts := []struct {
 			name string
 			read func() error
@@ -154,13 +163,17 @@ func RegisterOverviewTool(s *server.MCPServer, deps Deps) {
 				}
 				return err
 			}},
-			{"bonus", func() (err error) { d.periods, err = getBonusPeriods(ctx, c); return err }},
-			{"offers on usual products", func() (err error) {
-				d.usual, err = getPreviouslyBoughtBonusProducts(ctx, c, "current")
+			{"bonus", func() (err error) { d.periods, err = periods(); return err }},
+			{"offers on usual products", func() error {
+				period, err := currentPeriod()
+				if err != nil {
+					return err
+				}
+				d.usual, err = getPreviouslyBoughtBonusProducts(ctx, c, period)
 				return err
 			}},
 			{"Bonus Box", func() error {
-				period, err := getBonusPeriod(ctx, c, "")
+				period, err := currentPeriod()
 				if err != nil {
 					return err
 				}

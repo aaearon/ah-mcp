@@ -9,12 +9,9 @@ import (
 const (
 	CacheTTLSearch  = 5 * time.Minute
 	CacheTTLProduct = 10 * time.Minute
-	CacheTTLBonus   = 2 * time.Minute
-	// Next-week bonus data is stable and expensive to fetch (one HTTP call per
-	// NATIONAL category, ~25 categories), so it's cached longer than the
-	// current week.
-	CacheTTLBonusNext = 30 * time.Minute
-	CacheTTLStores    = 30 * time.Minute
+	// Bonus offers are stable within a week and expensive to fetch: one request per
+	// category, about 25 of them.
+	CacheTTLBonus = 30 * time.Minute
 )
 
 type cacheEntry struct {
@@ -61,22 +58,6 @@ func (c *Cache) Invalidate(prefix string) {
 	}
 }
 
-// Size returns the number of non-expired entries currently in the cache.
-func (c *Cache) Size() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := time.Now()
-	n := 0
-	for k, e := range c.entries {
-		if now.After(e.expiresAt) {
-			delete(c.entries, k)
-		} else {
-			n++
-		}
-	}
-	return n
-}
-
 // Cache key helpers.
 
 func SearchCacheKey(query string, limit int, bonus bool) string {
@@ -85,4 +66,9 @@ func SearchCacheKey(query string, limit int, bonus bool) string {
 
 func ProductCacheKey(id int, nutrition bool) string {
 	return fmt.Sprintf("product:%d:%t", id, nutrition)
+}
+
+// BonusCacheKey holds the start date, so that a new week never shows the old one.
+func BonusCacheKey(periodStart string) string {
+	return "bonus_offers:" + periodStart
 }

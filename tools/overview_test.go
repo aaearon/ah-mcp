@@ -78,3 +78,32 @@ func TestOverviewSurvivesAFailingPart(t *testing.T) {
 		t.Errorf("AH is down, got %s", text)
 	}
 }
+
+func TestOverviewAsksTheBonusPeriodsOnce(t *testing.T) {
+	down := false
+	s, reqs := fakeAHLists(t, func(r recordedRequest) (int, string) {
+		switch {
+		case strings.Contains(r.Path, "/metadata") && down:
+			return 500, `{}`
+		case strings.Contains(r.Path, "/metadata"):
+			return 200, bonusMetadataJSON
+		}
+		return 200, `{}`
+	})
+	metadata := func() (n int) {
+		for _, r := range *reqs {
+			if strings.Contains(r.Path, "/metadata") {
+				n++
+			}
+		}
+		return n
+	}
+	if text, isErr := callTool(t, s, "ah_get_overview", nil); isErr || metadata() != 1 {
+		t.Errorf("%d metadata requests: %s", metadata(), text)
+	}
+	down = true
+	text, _ := callTool(t, s, "ah_get_overview", nil)
+	if want := `"bonus","offers on usual products","Bonus Box"]`; !strings.Contains(text, want) || metadata() != 2 {
+		t.Errorf("%d metadata requests: %s", metadata(), text)
+	}
+}

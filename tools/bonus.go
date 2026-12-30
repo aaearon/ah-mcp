@@ -22,13 +22,22 @@ func RegisterBonusTools(s *server.MCPServer, deps Deps) {
 	registerActivateBonusBoxOffers(s, deps)
 }
 
+// weekArg reads the week argument: "current" (the default) or "next".
+func weekArg(req mcp.CallToolRequest) (string, error) {
+	week := strings.ToLower(strings.TrimSpace(req.GetString("week", "current")))
+	if week != "current" && week != "next" {
+		return "", fmt.Errorf("invalid week %q (expected 'current' or 'next')", week)
+	}
+	return week, nil
+}
+
 // --- ah_get_bonus_offers ---
 
 type offerItem struct {
 	ID                 int     `json:"id,omitempty"`
 	BonusSegmentID     string  `json:"bonus_segment_id,omitempty"`
 	Title              string  `json:"title"`
-	OriginalPrice      float64 `json:"original_price,omitempty"`
+	Price              float64 `json:"price,omitempty"` // regular
 	BonusPrice         float64 `json:"bonus_price"`
 	DiscountPercentage float64 `json:"discount_percentage,omitempty"`
 	BonusMechanism     string  `json:"bonus_mechanism,omitempty"`
@@ -39,7 +48,7 @@ func offerSummary(p appie.Product) offerItem {
 		ID:             p.ID,
 		BonusSegmentID: p.BonusSegmentID,
 		Title:          p.Title,
-		OriginalPrice:  p.Price.Was,
+		Price:          p.Price.Was,
 		BonusPrice:     p.Price.Now,
 		BonusMechanism: p.BonusMechanism,
 	}
@@ -138,13 +147,9 @@ func appendSectionProducts(products []appie.Product, seen map[string]bool, sec b
 }
 
 // getPreviouslyBoughtBonusProducts fetches the offers on products the member
-// bought before, for the current or the next period. This is the member's own
+// bought before in a period. This is the member's own
 // data, so it must not go into GlobalCache.
-func getPreviouslyBoughtBonusProducts(ctx context.Context, c *appie.Client, week string) ([]appie.Product, error) {
-	period, err := getBonusPeriod(ctx, c, strings.TrimPrefix(week, "current"))
-	if err != nil {
-		return nil, fmt.Errorf("get bonus period: %w", err)
-	}
+func getPreviouslyBoughtBonusProducts(ctx context.Context, c *appie.Client, period bonusPeriod) ([]appie.Product, error) {
 	params := url.Values{"application": {"AHWEBSHOP"}, "date": {period.StartDate}}
 	path := "/mobile-services/bonuspage/v2/section/previously-bought?" + params.Encode()
 	var sec bonusSection
@@ -156,33 +161,50 @@ func getPreviouslyBoughtBonusProducts(ctx context.Context, c *appie.Client, week
 	return appendSectionProducts(nil, map[string]bool{}, sec), nil
 }
 
-// getNextWeekBonusProducts fetches the offers of the next bonus period. partial says
-// that some categories failed; it is an error only if all of them did, or if AH has not
-// filled the period yet.
-func getNextWeekBonusProducts(ctx context.Context, c *appie.Client) (products []appie.Product, period bonusPeriod, partial bool, err error) {
-	period, err = getBonusPeriod(ctx, c, "next")
+// getBonusProducts returns the offers of a week that are the same for everyone. If
+// some categories fail it returns the others, without caching them. It is an error if
+// all of them fail, or if AH has not filled the period yet.
+func getBonusProducts(ctx context.Context, c *appie.Client, week string) ([]appie.Product, error) {
+	period, err := getBonusPeriod(ctx, c, week)
 	if err != nil {
-		return nil, period, false, err
+		return nil, err
 	}
-	seen := make(map[string]bool)
-	var errs []error
+	var products []appie.Product
+	cacheKey := BonusCacheKey(period.StartDate)
+	if cached, ok := GlobalCache.Get(cacheKey); ok && json.Unmarshal(cached, &products) == nil {
+		return products, nil
+	}
+
 	categories := period.categories()
-	for _, category := range categories {
-		sec, err := getBonusSection(ctx, c, category, period.StartDate)
-		if err != nil {
-			LogWarn("ah_get_bonus_offers", "skipping category %q: %v", category, err)
-			errs = append(errs, fmt.Errorf("get section %q: %w", category, err))
+	sections := make([]bonusSection, len(categories))
+	errs := make([]error, len(categories))
+	parallel(len(categories), productConcurrency, func(i int) {
+		sections[i], errs[i] = getBonusSection(ctx, c, categories[i], period.StartDate)
+	})
+
+	products = nil
+	seen := make(map[string]bool)
+	failed := 0
+	for i, category := range categories {
+		if errs[i] != nil {
+			LogWarn("ah_get_bonus_offers", "skipping category %q: %v", category, errs[i])
+			errs[i] = fmt.Errorf("get section %q: %w", category, errs[i])
+			failed++
 			continue
 		}
-		products = appendSectionProducts(products, seen, sec)
+		products = appendSectionProducts(products, seen, sections[i])
 	}
-	if len(errs) > 0 && len(errs) == len(categories) {
-		return nil, period, false, errors.Join(errs...)
+	if failed > 0 && failed == len(categories) {
+		return nil, errors.Join(errs...)
 	}
 	if len(products) == 0 {
-		return nil, period, false, fmt.Errorf("AH shows the week of %s, but its offers are not there yet; try again later today", period.StartDate)
+		return nil, fmt.Errorf("AH shows the week of %s, but its offers are not there yet; try again later today", period.StartDate)
 	}
-	return products, period, len(errs) > 0, nil
+	LogInfo("ah_get_bonus_offers", "fetched bonus period_start=%s products=%d failed_categories=%d", period.StartDate, len(products), failed)
+	if data, err := json.Marshal(products); err == nil && failed == 0 {
+		GlobalCache.Set(cacheKey, data, CacheTTLBonus)
+	}
+	return products, nil
 }
 
 func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
@@ -197,10 +219,10 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 				"Supports optional keyword filter to find e.g. cheese on bonus: set query='kaas'. "+
 				"Group deals (e.g. '2+1 gratis', 'Alle yoghurt 25% korting') have id=0 and a non-empty bonus_segment_id — "+
 				"pass that, with the same week, to ah_get_bonus_group_products to see the individual products in the group. "+
-				"Returns id, bonus_segment_id, title, original_price, bonus_price, discount_percentage, bonus_mechanism.",
+				"Returns id, bonus_segment_id, title, price (regular), bonus_price, discount_percentage, bonus_mechanism.",
 		),
 		mcp.WithInteger("limit",
-			mcp.Description("Maximum number of results to return (default 20)"),
+			mcp.Description("Maximum number of results to return (default 20, max 200)"),
 		),
 		mcp.WithString("query",
 			mcp.Description("Optional keyword filter (Dutch or English) applied client-side, e.g. 'kaas', 'vlees', 'bier'"),
@@ -219,15 +241,14 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 		),
 	)
 	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
-		limit := req.GetInt("limit", 20)
+		limit := limitArg(req, 20, 200)
 		query := strings.ToLower(req.GetString("query", ""))
-		week := strings.ToLower(strings.TrimSpace(req.GetString("week", "current")))
-		if week != "current" && week != "next" {
-			return errResult(fmt.Sprintf("invalid week %q (expected 'current' or 'next')", week)), nil
+		week, err := weekArg(req)
+		if err != nil {
+			return errResult(err.Error()), nil
 		}
 
 		var products []appie.Product
-		var err error
 		if req.GetBool("spotlight", false) {
 			if week == "next" {
 				return errResult("spotlight offers exist for the current week only"), nil
@@ -237,51 +258,22 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 				return errResult(fmt.Sprintf("Failed to get spotlight bonus offers: %v", err)), nil
 			}
 		} else if req.GetBool("previously_bought", false) {
-			products, err = getPreviouslyBoughtBonusProducts(ctx, c, week)
+			var period bonusPeriod
+			if period, err = getBonusPeriod(ctx, c, week); err == nil {
+				products, err = getPreviouslyBoughtBonusProducts(ctx, c, period)
+			}
 			if err != nil {
 				return errResult(fmt.Sprintf("Failed to get previously bought bonus offers: %v", err)), nil
 			}
-		} else if week == "next" {
-			// Cache by a static "next" key. The cached payload is replaced when
-			// the TTL expires; if AH rolls into a new period inside that window
-			// the data may briefly point at the just-passed week, which is
-			// acceptable for a 30m staleness budget.
-			cacheKey := "bonus_offers:next"
-			if cached, ok := GlobalCache.Get(cacheKey); ok {
-				if uErr := json.Unmarshal(cached, &products); uErr != nil {
-					// Drop the bad entry so we don't refetch on every call
-					// for the rest of the TTL window.
-					GlobalCache.Invalidate(cacheKey)
-					products = nil
-				}
-			}
-			if products == nil {
-				var period bonusPeriod
-				var partial bool
-				products, period, partial, err = getNextWeekBonusProducts(ctx, c)
-				if err != nil {
-					return errResult(fmt.Sprintf("Failed to get next week's bonus offers: %v", err)), nil
-				}
-				LogInfo("ah_get_bonus_offers", "fetched next-week bonus period_start=%s products=%d", period.StartDate, len(products))
-				if data, mErr := json.Marshal(products); mErr == nil && !partial {
-					GlobalCache.Set(cacheKey, data, CacheTTLBonusNext)
-				}
-			}
 		} else {
-			// GetBonusProducts returns the categories that worked together with an
-			// error naming the failed ones. Fall back to spotlight (featured deals)
-			// only when there is nothing, so the tool still returns something useful.
-			products, err = c.GetBonusProducts(ctx)
+			products, err = getBonusProducts(ctx, c, week)
+			// Featured deals of this week are better than nothing.
+			if err != nil && week == "current" && ctx.Err() == nil {
+				LogWarn("ah_get_bonus_offers", "falling back to spotlight: %v", err)
+				products, err = c.GetSpotlightBonusProducts(ctx)
+			}
 			if err != nil {
-				if len(products) > 0 {
-					LogWarn("ah_get_bonus_offers", "some bonus categories failed: %v", err)
-				} else {
-					LogWarn("ah_get_bonus_offers", "GetBonusProducts failed, falling back to spotlight: %v", err)
-					products, err = c.GetSpotlightBonusProducts(ctx)
-					if err != nil {
-						return errResult(fmt.Sprintf("Failed to get bonus products: %v", err)), nil
-					}
-				}
+				return errResult(fmt.Sprintf("Failed to get the bonus offers of the %s week: %v", week, err)), nil
 			}
 		}
 
@@ -325,11 +317,11 @@ func registerGetBonusGroupProducts(s *server.MCPServer, deps Deps) {
 			return errResult("segment_id is required"), nil
 		}
 
-		week := strings.ToLower(strings.TrimSpace(req.GetString("week", "current")))
-		if week != "current" && week != "next" {
-			return errResult(fmt.Sprintf("invalid week %q (expected 'current' or 'next')", week)), nil
+		week, err := weekArg(req)
+		if err != nil {
+			return errResult(err.Error()), nil
 		}
-		period, err := getBonusPeriod(ctx, c, strings.TrimPrefix(week, "current"))
+		period, err := getBonusPeriod(ctx, c, week)
 		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get bonus group products for %s: %v", segmentID, err)), nil
 		}

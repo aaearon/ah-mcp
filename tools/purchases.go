@@ -47,19 +47,13 @@ func registerGetPreviouslyBought(s *server.MCPServer, deps Deps) {
 		var resp struct {
 			ProductSearch struct {
 				Products []struct {
-					ID            int    `json:"id"`
-					Title         string `json:"title"`
-					Brand         string `json:"brand"`
-					Category      string `json:"category"`
-					SalesUnitSize string `json:"salesUnitSize"`
-					PriceV2       *struct {
-						Now      *ahAmount `json:"now"`
-						Was      *ahAmount `json:"was"`
-						Discount *struct {
-							Description string `json:"description"`
-						} `json:"discount"`
-					} `json:"priceV2"`
-					Availability *struct {
+					ID            int      `json:"id"`
+					Title         string   `json:"title"`
+					Brand         string   `json:"brand"`
+					Category      string   `json:"category"`
+					SalesUnitSize string   `json:"salesUnitSize"`
+					PriceV2       *ahPrice `json:"priceV2"`
+					Availability  *struct {
 						IsOrderable bool `json:"isOrderable"`
 					} `json:"availability"`
 				} `json:"products"`
@@ -99,19 +93,7 @@ func registerGetPreviouslyBought(s *server.MCPServer, deps Deps) {
 				Unit:      p.SalesUnitSize,
 				Orderable: p.Availability != nil && p.Availability.IsOrderable,
 			}
-			if price := p.PriceV2; price != nil {
-				if price.Now != nil {
-					it.Price = price.Now.Amount
-				}
-				if price.Discount != nil {
-					it.IsBonus = true
-					it.BonusMechanism = price.Discount.Description
-					it.BonusPrice = it.Price
-					if price.Was != nil && price.Was.Amount > 0 {
-						it.Price = price.Was.Amount
-					}
-				}
-			}
+			it.Price, it.BonusPrice, it.IsBonus, it.BonusMechanism = p.PriceV2.prices()
 			products = append(products, it)
 		}
 		return jsonResult(map[string]any{

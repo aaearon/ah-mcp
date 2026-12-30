@@ -45,7 +45,7 @@ func fakeAHLists(t *testing.T, handle func(r recordedRequest) (int, string)) (*s
 }
 
 const bonusMetadataJSON = `{"periods":[
- {"bonusStartDate":"2000-01-03","bonusEndDate":"2000-01-09","tabs":[{"urlMetadataList":[
+ {"bonusStartDate":"2000-01-03","bonusEndDate":"2098-12-31","tabs":[{"urlMetadataList":[
   {"bonusType":"NATIONAL","description":"Zuivel"},{"bonusType":"NATIONAL","description":"Vlees"}]}]},
  {"bonusStartDate":"2099-01-05","bonusEndDate":"2099-01-11","tabs":[{"urlMetadataList":[
   {"bonusType":"NATIONAL","description":"Zuivel"},{"bonusType":"NATIONAL","description":"Vlees"}]}]}]}`
@@ -130,7 +130,7 @@ func TestNextWeekBonusCachesOnlyCompleteResults(t *testing.T) {
 		bonusTitles(t, s, map[string]any{"week": "next"})
 		n := len(*reqs)
 		bonusTitles(t, s, map[string]any{"week": "next"})
-		if got := len(*reqs) == n; got != tc.cached {
+		if got := len(*reqs) == n+1; got != tc.cached { // the periods are always asked
 			t.Errorf("failing=%v: cached=%v, want %v", tc.failing, got, tc.cached)
 		}
 	}
@@ -144,6 +144,7 @@ func TestPickBonusPeriod(t *testing.T) {
 		{"next", "2026-05-25", "2026-05-26"},
 		{" NEXT ", "2026-05-18", "2026-05-26"},
 		{"2026-05-31", "2026-05-20", "2026-05-26"},
+		{"current", "2026-05-25", "2026-05-18"},
 		{"next", "2026-05-26", ""},
 		{"2026-06-01", "2026-05-20", ""},
 		{"soon", "2026-05-20", ""},
