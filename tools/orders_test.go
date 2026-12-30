@@ -18,8 +18,8 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
-// ordersAH is like fakeAH but safe for tools that send requests concurrently.
-func ordersAH(t *testing.T, handle func(r recordedRequest) (int, string)) (*server.MCPServer, func() []recordedRequest) {
+// recordingServer is a fake AH API that is safe for concurrent requests.
+func recordingServer(t *testing.T, handle func(r recordedRequest) (int, string)) (*httptest.Server, func() []recordedRequest) {
 	t.Helper()
 	var mu sync.Mutex
 	var reqs []recordedRequest
@@ -35,6 +35,17 @@ func ordersAH(t *testing.T, handle func(r recordedRequest) (int, string)) (*serv
 		_, _ = io.WriteString(w, resp)
 	}))
 	t.Cleanup(ts.Close)
+	return ts, func() []recordedRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(reqs)
+	}
+}
+
+// ordersAH is like fakeAH but safe for tools that send requests concurrently.
+func ordersAH(t *testing.T, handle func(r recordedRequest) (int, string)) (*server.MCPServer, func() []recordedRequest) {
+	t.Helper()
+	ts, reqs := recordingServer(t, handle)
 	client := appie.New(appie.WithBaseURL(ts.URL))
 	s := server.NewMCPServer("test", "test")
 	RegisterOrderTools(s, Deps{
@@ -42,11 +53,7 @@ func ordersAH(t *testing.T, handle func(r recordedRequest) (int, string)) (*serv
 		IsAuthenticated: func() bool { return true },
 		RefreshIfNeeded: func(context.Context) error { return nil },
 	})
-	return s, func() []recordedRequest {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(reqs)
-	}
+	return s, reqs
 }
 
 func gqlVars(r recordedRequest) (v struct {
@@ -116,10 +123,14 @@ func TestPastOrdersNone(t *testing.T) {
 }
 
 func TestFrequentItems(t *testing.T) {
+	day := func(offset int) string { return time.Now().AddDate(0, 0, offset).Format(time.DateOnly) }
 	var inFlight, peak atomic.Int32
 	s, reqs := ordersAH(t, func(r recordedRequest) (int, string) {
 		if strings.Contains(r.Path, "details-grouped-by-taxonomy") {
 			return 200, `{"orderId":100,"groupedProductsInTaxonomy":[{"orderedProducts":[{"quantity":1,"product":{"webshopId":30,"title":"P30"}}]}]}`
+		}
+		if strings.Contains(r.Body, "FetchPosReceipts") {
+			return 200, `{"data":{"posReceiptsPage":{"posReceipts":[]}}}`
 		}
 		v := gqlVars(r)
 		if strings.Contains(r.Body, "FetchFullOrderFulfillment") {
@@ -131,11 +142,11 @@ func TestFrequentItems(t *testing.T) {
 			return 200, gqlDetail(v.OrderID, "CANCELLED", orderLine(30, 1, 1), orderLine(20, 2, 2), orderLine(20, 1, 1), orderLine(10, 1, 1), `{"quantity":1}`)
 		}
 		if v.Status == "OPEN" {
-			return 200, gqlFulfillments(`{"orderId":100,"delivery":{"slot":{"date":"2027-01-02"}}}`)
+			return 200, gqlFulfillments(fmt.Sprintf(`{"orderId":100,"delivery":{"slot":{"date":%q}}}`, day(2)))
 		}
 		var entries []string
 		for i := 1; i <= 12; i++ {
-			entries = append(entries, fmt.Sprintf(`{"orderId":%d,"delivery":{"slot":{"date":"2026-11-%02d"}}}`, i, i))
+			entries = append(entries, fmt.Sprintf(`{"orderId":%d,"delivery":{"slot":{"date":%q}}}`, i, day(i-30)))
 		}
 		return 200, gqlFulfillments(entries...)
 	})
@@ -143,18 +154,12 @@ func TestFrequentItems(t *testing.T) {
 	if isErr {
 		t.Fatal(text)
 	}
-	type item struct {
-		ProductName     string `json:"product_name"`
-		ProductID       int    `json:"product_id"`
-		OrderCount      int    `json:"order_count"`
-		LastOrderedDate string `json:"last_ordered_date"`
+	want := []frequentProduct{
+		{ProductName: "P30", ProductID: 30, Count: 13, OnlineCount: 13, LastBoughtDate: day(2)},
+		{ProductName: "P10", ProductID: 10, Count: 12, OnlineCount: 12, LastBoughtDate: day(-18)},
+		{ProductName: "P20", ProductID: 20, Count: 12, OnlineCount: 12, LastBoughtDate: day(-18)},
 	}
-	want := []item{
-		{"P30", 30, 13, "2027-01-02"},
-		{"P10", 10, 12, "2026-11-12"},
-		{"P20", 20, 12, "2026-11-12"},
-	}
-	if got := decode[[]item](t, text); !slices.Equal(got, want) {
+	if got := decode[frequentResult](t, text).Products; !slices.Equal(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	if p := peak.Load(); p < 2 || p > 5 {
@@ -177,7 +182,7 @@ func TestFrequentItemsPastOrdersError(t *testing.T) {
 		}
 		return 200, gqlFulfillments()
 	})
-	if text, isErr := callTool(t, s, "ah_get_frequent_items", nil); !isErr || !strings.Contains(text, "boom") {
+	if text, isErr := callTool(t, s, "ah_get_frequent_items", map[string]any{"source": "online"}); !isErr || !strings.Contains(text, "boom") {
 		t.Errorf("got isErr=%v %s", isErr, text)
 	}
 }
