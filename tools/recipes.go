@@ -70,7 +70,7 @@ func registerSearchRecipes(s *server.MCPServer, deps Deps) {
 		if query == "" {
 			return errResult("query is required"), nil
 		}
-		limit := min(max(req.GetInt("limit", 10), 1), 30)
+		limit := limitArg(req, 10, 30)
 		page := max(req.GetInt("page", 1), 1)
 
 		// size has the custom type PageSize and the type of start is unknown, so both are inlined.

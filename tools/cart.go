@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -100,33 +101,58 @@ func registerUpdateCartItems(s *server.MCPServer, deps Deps) {
 			orderItems = append(orderItems, appie.OrderItem{ProductID: it.ProductID, Quantity: *it.Quantity})
 		}
 
-		// GetOrder must be called first to cache the active order ID for the header.
-		if _, err := c.GetOrder(ctx); err != nil {
-			return errResult(fmt.Sprintf("Failed to get active order: %v", err)), nil
-		}
-		if err := c.AddToOrder(ctx, orderItems); err != nil {
-			return errResult(fmt.Sprintf("Failed to update the cart: %v", err)), nil
-		}
-
-		// AH can report success without changing a reopened order.
-		order, err := c.GetOrder(ctx)
-		if err != nil {
-			return mcp.NewToolResultText(fmt.Sprintf(
-				"The update was sent but could not be verified: %v. Check it with ah_get_cart.", err,
-			)), nil
-		}
-		if ids := unappliedProducts(orderItems, order.Items); len(ids) > 0 {
-			return errResult(fmt.Sprintf(
-				"The change was not applied for product id(s) %s. Please make this change in the AH app.",
-				strings.Join(ids, ", "),
-			)), nil
-		}
-		result := fmt.Sprintf("Cart updated: %d product(s) set. Total: €%.2f.", len(orderItems), order.TotalPrice)
-		if order.State == "REOPENED" {
-			result += " This is a reopened order: confirm it in the AH app before its closing time to keep the changes. ah_revert_order discards them."
-		}
-		return mcp.NewToolResultText(result), nil
+		return setCartResult(ctx, c, orderItems), nil
 	})
+}
+
+// unverifiedError means that the cart update was sent, but that the cart could not
+// be read back.
+type unverifiedError struct{ error }
+
+// setCartQuantities sets the quantities in the cart and reads it back. unapplied
+// holds the ids of the products that AH did not set. An unverifiedError means that
+// the update was sent; other errors mean that it failed.
+func setCartQuantities(ctx context.Context, c *appie.Client, items []appie.OrderItem) (order *appie.Order, unapplied []string, err error) {
+	// GetOrder must be called first to cache the active order ID for the header.
+	if _, err := c.GetOrder(ctx); err != nil {
+		return nil, nil, fmt.Errorf("get active order: %w", err)
+	}
+	if err := c.AddToOrder(ctx, items); err != nil {
+		return nil, nil, fmt.Errorf("update the cart: %w", err)
+	}
+	// AH can report success without changing a reopened order.
+	if order, err = c.GetOrder(ctx); err != nil {
+		return nil, nil, unverifiedError{err}
+	}
+	return order, unappliedProducts(items, order.Items), nil
+}
+
+// setCartResult sets the quantities in the cart and tells what came of it.
+func setCartResult(ctx context.Context, c *appie.Client, items []appie.OrderItem) *mcp.CallToolResult {
+	order, unapplied, err := setCartQuantities(ctx, c, items)
+	var unverified unverifiedError
+	switch {
+	case errors.As(err, &unverified):
+		return mcp.NewToolResultText(fmt.Sprintf(
+			"The update was sent but could not be verified: %v. Check it with ah_get_cart.", unverified.error,
+		))
+	case err != nil:
+		return errResult(fmt.Sprintf("Failed to %v", err))
+	case len(unapplied) > 0:
+		return errResult(fmt.Sprintf(
+			"The change was not applied for product id(s) %s. Please make this change in the AH app.",
+			strings.Join(unapplied, ", "),
+		))
+	}
+	products := map[int]bool{}
+	for _, it := range items {
+		products[it.ProductID] = true
+	}
+	result := fmt.Sprintf("Cart updated: %d product(s) set. Total: €%.2f.", len(products), order.TotalPrice)
+	if order.State == "REOPENED" {
+		result += " This is a reopened order: confirm it in the AH app before its closing time to keep the changes. ah_revert_order discards them."
+	}
+	return mcp.NewToolResultText(result)
 }
 
 // unappliedProducts returns the ids of requested products whose quantity in the

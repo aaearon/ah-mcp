@@ -85,50 +85,43 @@ func registerGetLastChanceItems(s *server.MCPServer, deps Deps) {
 		mcp.WithTitleAnnotation("Albert Heijn: Last-Chance Items"),
 		mcp.WithDescription(
 			"Get last-chance / vandaag-af / clearance items from an Albert Heijn store. "+
-				"Requires a store_id (use ah_search_products to find stores, or provide postal_code to find the nearest store). "+
+				"Pass store_id (from ah_search_stores) or postal_code for the nearest store; "+
+				"without both, the store nearest to the member's own address is used. "+
 				"Uses the dedicated bargainItems GraphQL endpoint which returns today-only markdown deals.",
 		),
 		mcp.WithInteger("limit",
-			mcp.Description("Maximum number of results to return (default 20)"),
+			mcp.Description("Maximum number of results to return (default 20, max 100)"),
 		),
 		mcp.WithInteger("store_id",
-			mcp.Description("AH store ID (integer). Required to retrieve bargain items."),
+			mcp.Description("AH store ID from ah_search_stores (optional)."),
 		),
 		mcp.WithString("postal_code",
 			mcp.Description("Dutch postal code (e.g. '1234AB') to find the nearest store when store_id is not known."),
 		),
 	)
 	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
-		limit := req.GetInt("limit", 20)
+		limit := limitArg(req, 20, 100)
 		storeID := req.GetInt("store_id", 0)
 
-		// If store_id not provided, try to resolve from postal_code.
 		if storeID == 0 {
 			postalCode := req.GetString("postal_code", "")
 			if postalCode == "" {
-				// Try member's address as last resort.
-				member, mErr := c.GetMember(ctx)
-				if mErr == nil && member.Address.PostalCode != "" {
-					postalCode = member.Address.PostalCode
+				member, err := c.GetMember(ctx)
+				if err != nil {
+					return errResult(fmt.Sprintf("Could not read the member's address: %v. Pass postal_code or store_id (see ah_search_stores).", err)), nil
+				}
+				if postalCode = member.Address.PostalCode; postalCode == "" {
+					return errResult("No address known for this member. Pass postal_code or store_id (see ah_search_stores)."), nil
 				}
 			}
-			if postalCode != "" {
-				stores, sErr := c.SearchStores(ctx, postalCode)
-				if sErr == nil && len(stores) > 0 {
-					storeID = stores[0].ID
-				}
+			stores, err := c.SearchStores(ctx, postalCode)
+			if err != nil {
+				return errResult(fmt.Sprintf("Store search failed for %s: %v. Try again, or pass store_id.", postalCode, err)), nil
 			}
-		}
-
-		if storeID == 0 {
-			// NOTE: The bargainItems GraphQL endpoint is store-specific and
-			// requires a store ID. Without one we cannot retrieve last-chance
-			// items. Ask the user to supply store_id or postal_code.
-			return errResult(
-				"Cannot retrieve last-chance items without a store. " +
-					"Please provide store_id or postal_code. " +
-					"Example: {\"store_id\": 1234} or {\"postal_code\": \"1011AB\"}",
-			), nil
+			if len(stores) == 0 {
+				return errResult(fmt.Sprintf("No AH store found near %s. Pass another postal_code, or a store_id.", postalCode)), nil
+			}
+			storeID = stores[0].ID
 		}
 
 		bargains, err := c.GetBargains(ctx, storeID)
@@ -153,7 +146,6 @@ func registerGetLastChanceItems(s *server.MCPServer, deps Deps) {
 			if i >= limit {
 				break
 			}
-			// Parse expiration date for display
 			expDate := b.ExpirationDate
 			if t, err := time.Parse(time.RFC3339, expDate); err == nil {
 				expDate = t.Format("2006-01-02")

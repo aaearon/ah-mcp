@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	appie "github.com/gwillem/appie-go"
@@ -215,18 +214,16 @@ func registerFavoriteListToOrder(s *server.MCPServer, deps Deps) {
 		if err != nil {
 			return errResult(fmt.Sprintf("Failed to read favorite list: %v", err)), nil
 		}
-		if !slices.ContainsFunc(items, func(it appie.ListItem) bool { return it.ProductID > 0 }) {
+		var orderItems []appie.OrderItem
+		for _, it := range items {
+			if it.ProductID > 0 {
+				orderItems = append(orderItems, appie.OrderItem{ProductID: it.ProductID, Quantity: it.Quantity})
+			}
+		}
+		if len(orderItems) == 0 {
 			return errResult("no products on this favorite list"), nil
 		}
-
-		// GetOrder must be called first to cache the active order ID for the header.
-		if _, err := c.GetOrder(ctx); err != nil {
-			return errResult(fmt.Sprintf("Failed to get active order: %v", err)), nil
-		}
-		if err := c.FavoriteListToOrder(ctx, listID); err != nil {
-			return errResult(fmt.Sprintf("Failed to move favorite list to order: %v", err)), nil
-		}
-		return mcp.NewToolResultText(fmt.Sprintf("Products from favorite list %s added to your online order. Use ah_get_cart to review.", listID)), nil
+		return setCartResult(ctx, c, orderItems), nil
 	})
 }
 
