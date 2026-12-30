@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,14 +14,24 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
+// AH hosts; variables so that tests can point them at a fake.
+var (
+	ahAPIBase   = "https://api.ah.nl"
+	ahLoginBase = "https://login.ah.nl"
+)
+
 const (
-	ahAPIBase        = "https://api.ah.nl"
-	ahLoginBase      = "https://login.ah.nl"
+	loginDonePath  = "/login-done"
+	loginDoneGrace = 15 * time.Second
+
 	ahClientID       = "appie-ios"
 	ahClientVersion  = "9.28"
 	ahUserAgent      = "Appie/9.28 (iPhone17,3; iPhone; CPU OS 26_1 like Mac OS X)"
@@ -173,7 +184,19 @@ func StartOAuthFlow(ctx context.Context, callbackHost string, callbackPort int, 
 	codeCh := make(chan string, 1)
 	doneCh := make(chan error, 1)
 
+	installationID := newInstallationID()
+	doneURL := callbackHost + loginDonePath
+	var codeTaken atomic.Bool
+	pageServed := make(chan struct{})
+	var pageServedOnce sync.Once
+	serveSuccessPage := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, loginSuccessHTML)
+		pageServedOnce.Do(func() { close(pageServed) })
+	}
+
 	mux := http.NewServeMux()
+	mux.HandleFunc(loginDonePath, func(w http.ResponseWriter, r *http.Request) { serveSuccessPage(w) })
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		code := r.URL.Query().Get("code")
 		if code == "" {
@@ -185,8 +208,7 @@ func StartOAuthFlow(ctx context.Context, callbackHost string, callbackPort int, 
 		case codeCh <- code:
 		default:
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		io.WriteString(w, loginSuccessHTML)
+		serveSuccessPage(w)
 	})
 
 	proxy := &httputil.ReverseProxy{
@@ -195,6 +217,12 @@ func StartOAuthFlow(ctx context.Context, callbackHost string, callbackPort int, 
 			req.URL.Host = target.Host
 			req.Host = target.Host
 			req.Header.Del("Accept-Encoding")
+			// AH only issues the app's authorization code to a request that carries
+			// the app's installation id. Without it the login ends on the "already
+			// logged in" page.
+			if req.URL.Path == "/secure/oauth/authorize" {
+				req.Header.Set("x-fraud-detection-installation-id", installationID)
+			}
 			// Rewrite Origin and Referer so AH's API doesn't reject the request
 			// because it sees our proxy hostname instead of login.ah.nl.
 			if origin := req.Header.Get("Origin"); origin != "" {
@@ -205,6 +233,38 @@ func StartOAuthFlow(ctx context.Context, callbackHost string, callbackPort int, 
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			// The login page delivers the appie:// redirect in a data response that
+			// it does not follow itself. So take the code from there, and send the
+			// page to our success page when it asks for "ingelogd" again.
+			if !codeTaken.Load() {
+				code, err := sniffAuthCode(resp)
+				if err != nil {
+					return err
+				}
+				if code != "" {
+					fmt.Fprintf(os.Stderr, "[ah-mcp] OAuth code found in response of %s (code len=%d)\n", resp.Request.URL.Path, len(code))
+					select {
+					case codeCh <- code:
+					default:
+					}
+					codeTaken.Store(true)
+				}
+			} else if resp.Request.URL.Path == "/login/ingelogd" {
+				setBody(resp, nil)
+				resp.StatusCode, resp.Status = http.StatusFound, "302 Found"
+				resp.Header = http.Header{"Location": {doneURL}}
+				return nil
+			}
+			if codeTaken.Load() && strings.HasSuffix(resp.Request.URL.Path, "/ingelogd.json") {
+				body, err := json.Marshal(map[string]any{"pageProps": map[string]any{
+					"__N_REDIRECT": doneURL, "__N_REDIRECT_STATUS": http.StatusFound,
+				}})
+				if err != nil {
+					return err
+				}
+				setBody(resp, body)
+				return nil
+			}
 			return rewriteOAuthResponse(resp, callbackHost, target.Host)
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
@@ -219,7 +279,7 @@ func StartOAuthFlow(ctx context.Context, callbackHost string, callbackPort int, 
 
 	// Build the login URL that the user must open (via our local proxy).
 	loginURL = fmt.Sprintf(
-		"%s/login?client_id=%s&response_type=code&redirect_uri=appie://login-exit",
+		"%s/secure/oauth/authorize?client_id=%s&response_type=code&redirect_uri=appie://login-exit",
 		callbackHost, ahClientID,
 	)
 
@@ -234,6 +294,11 @@ func StartOAuthFlow(ctx context.Context, callbackHost string, callbackPort int, 
 		select {
 		case code := <-codeCh:
 			doneCh <- exchangeCodeAndSave(context.Background(), code, tokensPath)
+			// The code can arrive before the browser reaches the success page.
+			select {
+			case <-pageServed:
+			case <-time.After(loginDoneGrace):
+			}
 		case <-time.After(oauthTimeout):
 			doneCh <- fmt.Errorf("OAuth flow timed out after 5 minutes")
 		}
@@ -339,7 +404,8 @@ func rewriteOAuthResponse(resp *http.Response, localOrigin, targetHost string) e
 	ct := resp.Header.Get("Content-Type")
 	if !strings.Contains(ct, "text/html") &&
 		!strings.Contains(ct, "javascript") &&
-		!strings.Contains(ct, "json") {
+		!strings.Contains(ct, "json") &&
+		!strings.Contains(ct, "text/x-component") {
 		return nil
 	}
 
@@ -350,10 +416,66 @@ func rewriteOAuthResponse(resp *http.Response, localOrigin, targetHost string) e
 	body = bytes.ReplaceAll(body, []byte("appie://login-exit"), []byte(localOrigin+"/callback"))
 	body = bytes.ReplaceAll(body, []byte("https://"+targetHost), []byte(localOrigin))
 
+	setBody(resp, body)
+	return nil
+}
+
+// setBody replaces the body of resp with already decoded bytes.
+func setBody(resp *http.Response, body []byte) {
+	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	resp.ContentLength = int64(len(body))
 	resp.Header.Del("Content-Encoding")
-	return nil
+	resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+}
+
+// newInstallationID returns a random uppercase UUID, the format of the app's
+// installation id.
+func newInstallationID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b) // never fails
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%X-%X-%X-%X-%X", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// appieRedirectRe matches an appie://login-exit redirect and its query, also with
+// JSON-escaped slashes and ampersands.
+var appieRedirectRe = regexp.MustCompile(`appie:(?:\\?/){2}login-exit\?((?:[^"'\s;<>\\]|\\u0026)*)`)
+
+// sniffAuthCode returns the authorization code from an appie:// redirect in the
+// headers of resp, or in its body if that is page data (JSON or a React Server
+// Component), or "" if there is none. The body stays readable.
+func sniffAuthCode(resp *http.Response) (string, error) {
+	for _, values := range resp.Header {
+		for _, v := range values {
+			if code := authCodeIn(v); code != "" {
+				return code, nil
+			}
+		}
+	}
+	ct := resp.Header.Get("Content-Type")
+	if !strings.Contains(ct, "text/x-component") && !strings.Contains(ct, "json") {
+		return "", nil
+	}
+	body, err := readBody(resp)
+	if err != nil {
+		return "", err
+	}
+	setBody(resp, body)
+	return authCodeIn(string(body)), nil
+}
+
+func authCodeIn(s string) string {
+	m := appieRedirectRe.FindStringSubmatch(s)
+	if m == nil {
+		return ""
+	}
+	q, err := url.ParseQuery(strings.ReplaceAll(m[1], `\u0026`, "&"))
+	if err != nil {
+		return ""
+	}
+	return q.Get("code")
 }
 
 // sanitizeCookie strips Secure, SameSite, and Domain from a Set-Cookie value.
