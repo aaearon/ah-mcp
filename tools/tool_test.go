@@ -31,7 +31,7 @@ func TestToolAnnotations(t *testing.T) {
 	for kind, names := range map[string]string{
 		"read": `ah_get_bonus_box ah_get_bonus_group_products ah_get_bonus_offers ah_get_cart ah_get_delivery_slots
 			ah_get_favorite_list_items ah_get_favorite_lists ah_get_frequent_items ah_get_last_chance_items ah_get_member_profile
-			ah_get_order_details ah_get_orders ah_get_previously_bought ah_get_products ah_get_receipt_details ah_get_receipts
+			ah_get_order_details ah_get_orders ah_get_overview ah_get_previously_bought ah_get_products ah_get_receipt_details ah_get_receipts
 			ah_get_recipe ah_get_server_info ah_get_shopping_list ah_search_products ah_search_recipes ah_search_stores`,
 		"add":    `ah_add_free_text_to_shopping_list ah_add_recipe_to_shopping_list ah_add_to_favorite_list ah_add_to_shopping_list`,
 		"switch": `ah_check_shopping_list_items ah_login`,

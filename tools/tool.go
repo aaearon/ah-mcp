@@ -13,6 +13,7 @@ import (
 // Instructions tell the model what applies to more than one tool.
 const Instructions = `Tools for the user's own account at Albert Heijn (AH), a Dutch supermarket. Prices are in euros.
 
+- For a morning brief or a regular check, start with ah_get_overview: one call that says whether anything needs the user.
 - Three places hold products. The shopping list (boodschappenlijst) is for shopping. The cart is the active online order. Favourite lists (lijstjes) are saved lists. If the user does not say which, use the shopping list.
 - Find product IDs with ah_search_products; Dutch terms work best. Never guess an ID.
 - For a recipe, use ah_search_recipes and then ah_add_recipe_to_shopping_list.
@@ -22,6 +23,7 @@ const Instructions = `Tools for the user's own account at Albert Heijn (AH), a D
 // Register registers all tools.
 func Register(s *server.MCPServer, deps Deps) {
 	RegisterLoginTool(s, deps)
+	RegisterOverviewTool(s, deps)
 	RegisterMemberTools(s, deps)
 	RegisterProductTools(s, deps)
 	RegisterBonusTools(s, deps)

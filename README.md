@@ -251,6 +251,12 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | `ah_login` | Log in via browser OAuth. First call returns a URL; call again after completing login. |
 | `ah_logout` | Delete stored tokens to log out or switch accounts. |
 
+### Overview
+
+| Tool | Description |
+|---|---|
+| `ah_get_overview` | Whether anything needs you, in one call: order deadlines, unconfirmed changes, Bonus Box activations, offers on what you usually buy, your list, and the next bonus week. For a morning brief or an assistant that checks regularly. |
+
 ### Products and offers
 
 | Tool | Description |
