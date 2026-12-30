@@ -51,6 +51,7 @@ func checkBonusPublished(ctx context.Context, c *appie.Client, _ json.RawMessage
 		}
 	}
 	res.State = events.State{key: latest}
+	res.Next = nextBonusCheck(periods, latest, time.Now())
 	return res, nil
 }
 
@@ -90,6 +91,7 @@ func bonusStarted(periods []bonusPeriod, now time.Time, prev events.State) event
 		}
 	}
 	res.State = events.State{key: current}
+	res.Next = untilMorning(now)
 	return res
 }
 
@@ -127,6 +129,7 @@ func checkBonusBox(ctx context.Context, c *appie.Client, _ json.RawMessage, prev
 		}
 	}
 	res.State = events.State{key: latest}
+	res.Next = nextBonusCheck(periods, latest, time.Now())
 	return res, nil
 }
 
@@ -201,7 +204,13 @@ func closingSoon(orders []appie.Fulfillment, before time.Duration, now time.Time
 		}
 		key := strconv.Itoa(o.OrderID)
 		res.State[key] = prev[key]
-		if now.Before(closing.Add(-before)) || prev[key] == o.ClosingDateTime {
+		if wait := closing.Add(-before).Sub(now); wait > 0 {
+			if res.Next == 0 || wait < res.Next {
+				res.Next = min(wait, noOrderInterval)
+			}
+			continue
+		}
+		if prev[key] == o.ClosingDateTime {
 			continue
 		}
 		res.State[key] = o.ClosingDateTime

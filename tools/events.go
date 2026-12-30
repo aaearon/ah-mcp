@@ -20,7 +20,8 @@ import (
 const (
 	maxWatchedProducts = 20
 	noOrderInterval    = 30 * time.Minute
-	receiptWindow      = 25 // receipts compared per check
+	orderInterval      = 5 * time.Minute // while there is an open order
+	receiptWindow      = 25              // receipts compared per check
 )
 
 // EventTypes returns the event types that clients can subscribe to.
@@ -305,6 +306,9 @@ func checkOrders(ctx context.Context, c *appie.Client, raw json.RawMessage, prev
 		orders = append(orders, closed...)
 	}
 	res := events.Result{State: events.State{}}
+	if open > 0 {
+		res.Next = orderInterval
+	}
 	for i, o := range orders {
 		key := strconv.Itoa(o.OrderID)
 		old, known := prev[key]

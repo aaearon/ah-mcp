@@ -112,13 +112,16 @@ func pickBonusPeriod(periods []bonusPeriod, arg, today string) (bonusPeriod, err
 	return bonusPeriod{}, fmt.Errorf("%s", msg)
 }
 
-// nextBonusCheck returns how long to wait before looking for a new period again. Before
-// the day that AH announced there is nothing to find.
-func nextBonusCheck(periods []bonusPeriod, now time.Time) time.Duration {
+// nextBonusCheck returns how long to wait before looking for a period after latest.
+// Before the day that AH announced there is nothing to find.
+func nextBonusCheck(periods []bonusPeriod, latest string, now time.Time) time.Duration {
 	today := dutchDate(now)
 	for _, p := range periods {
 		if p.StartDate > today || p.EndDate < today {
 			continue
+		}
+		if latest > today {
+			return 12 * time.Hour // next week is known already
 		}
 		day, err := time.ParseInLocation(time.DateOnly, p.NextVisibleFrom, amsterdam())
 		if err == nil && now.Before(day) {
@@ -129,3 +132,14 @@ func nextBonusCheck(periods []bonusPeriod, now time.Time) time.Duration {
 }
 
 const bonusCheckInterval = 30 * time.Minute
+
+// untilMorning returns the time until 7:00 in the Netherlands, when a bonus week that
+// started at midnight is worth knowing about.
+func untilMorning(now time.Time) time.Duration {
+	local := now.In(amsterdam())
+	morning := time.Date(local.Year(), local.Month(), local.Day(), 7, 0, 0, 0, local.Location())
+	if !morning.After(local) {
+		morning = morning.AddDate(0, 0, 1)
+	}
+	return morning.Sub(local)
+}

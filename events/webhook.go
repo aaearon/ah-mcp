@@ -367,7 +367,11 @@ func (h *webhooks) post(ctx context.Context, subID, target, msgID string, body [
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		h.s.Logf("webhook %s: %v", subID, err)
+		cause := err
+		if urlErr := (*url.Error)(nil); errors.As(err, &urlErr) {
+			cause = urlErr.Err // without the callback URL, which can hold a secret
+		}
+		h.s.Logf("webhook %s: %v", subID, cause)
 		return 0, nil, errorCategory(err)
 	}
 	defer resp.Body.Close()
