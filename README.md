@@ -264,7 +264,7 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | `ah_search_products` | Search up to 10 keywords at once; Dutch terms work best. `bonus=true` for products on bonus only. |
 | `ah_get_products` | Details of up to 20 products by ID. `include_nutritional_info=true` adds calories, fat, protein, etc. |
 | `ah_get_previously_bought` | Everything you bought before, online and in store. Optional `query`. |
-| `ah_get_frequent_items` | What you buy most, counted over online orders and store receipts of the last months. |
+| `ah_get_frequent_items` | What you buy most, counted over online orders and store receipts of the last months, and how often. `due_only=true` for what is probably running out. |
 | `ah_get_bonus_offers` | Bonus offers of this week, or `week=next`. `previously_bought=true` for what you bought before, `spotlight=true` for AH's featured offers. |
 | `ah_get_bonus_group_products` | All products in a group deal such as "2+1 gratis", by the `bonus_segment_id` of an offer. |
 | `ah_get_bonus_box` | Your personal Bonus Box, and how many offers you can still activate. |
@@ -284,7 +284,7 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 
 | Tool | Description |
 |---|---|
-| `ah_get_shopping_list` | Your shopping list (boodschappenlijst). |
+| `ah_get_shopping_list` | Your shopping list (boodschappenlijst), with prices, offers and an estimated total. |
 | `ah_add_to_shopping_list` | Add products to what is already on the list. |
 | `ah_add_free_text_to_shopping_list` | Add an item without a product, like "verse bloemen". |
 | `ah_check_shopping_list_items` | Tick items off, or back on with `checked=false`. |
@@ -340,18 +340,18 @@ The server implements the [MCP Events extension](https://modelcontextprotocol.io
 | `delivery_slot.available` | `date`, optional `from` and `to` | A delivery slot on that day frees up |
 | `receipt.created` | – | A new in-store receipt is available |
 
-Every event can start work by an agent while you are away. So there are only events that ask for a decision or have a deadline, and not for every change of a price or a list. Orders are checked every few minutes while there is one; the rest every 10 minutes to an hour.
+Every event can start work by an agent while you are away. So there are only events that ask for a decision or have a deadline, and not for every change of a price or a list. Orders are checked every few minutes while there is one; the rest when something can have changed, such as the day on which AH shows the next bonus week.
 
 | Delivery | Available on | Notes |
 |---|---|---|
 | Poll (`events/poll`) | `stdio`, `streamable-http` | |
 | Push (`events/stream`) | `stdio`, `streamable-http` | |
-| Webhook (`events/subscribe`) | `streamable-http` with OAuth or `AH_MCP_TOKEN` | Public `https` callbacks only. Subscriptions last at most an hour unless refreshed, and are kept in memory. |
+| Webhook (`events/subscribe`) | `streamable-http` with OAuth or `AH_MCP_TOKEN` | Public `https` callbacks only. Subscriptions last at most 24 hours unless refreshed, and are kept in `webhooks.json` next to `tokens.json`. That file holds signing secrets (mode `0600`). |
 
 - You must be logged in, as for the tools.
 - AH has no event feed: the server compares AH's current state with the state in the client's cursor. If something changes twice between two checks, you get one event.
 - Clients that support events are listed in the [client matrix](https://modelcontextprotocol.io/extensions/client-matrix). In Claude Code, start with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude` and ask which events it can subscribe to; claude.ai connectors do not support them yet.
-- ChatGPT follows an earlier draft of the extension (another capability field and error codes), so it does not find these events yet.
+- ChatGPT follows an earlier draft of the extension, by webhook only. The server recognizes ChatGPT by its OAuth connection and then speaks that draft, so connect it with OAuth. This is not tested with ChatGPT itself yet.
 
 ## Troubleshooting
 

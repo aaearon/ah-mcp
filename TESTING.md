@@ -161,7 +161,7 @@ Expect: Bargains from the nearest store to that postal code
 ```
 Prompt: "Show my AH shopping list"
 Tool:   ah_get_shopping_list
-Expect: JSON array with id, name, product_id, quantity, checked
+Expect: items with name, product_id, quantity and price, and total, regular_total and unpriced
         Note an item_id for step 6.4
 ```
 
@@ -302,7 +302,8 @@ Expect: Full item list with product names, quantities, prices
 ```
 Prompt: "What do I order most often from AH?"
 Tool:   ah_get_frequent_items  min_count=2
-Expect: Products sorted by order_count descending
+Expect: Products sorted by count descending, with interval_days, days_since_last and due
+        With due_only=true: only what is probably running out, most overdue first
 Note:   Scans both open and closed fulfillments; returns empty if no order history available
 ```
 
@@ -454,11 +455,18 @@ Tool:   ah_get_previously_bought query=kaas
 ```
 Start:  CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude   (server added over stdio or HTTP, not as a claude.ai connector)
 Prompt: "Which MCP events can you subscribe to? Subscribe to product.bonus_started for product <id>"
-Expect: The four events from the README, then a permission prompt for the subscription
+Expect: The eight events from the README, then a permission prompt for the subscription
 ```
 
 ### 12.2 Any HTTP client
 ```
 Request: POST /mcp  {"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"bonus.week_published","cursor":null}}
 Expect:  events: [], a cursor and nextPollMs. Polling again with that cursor returns what happened since.
+```
+
+### 12.3 ChatGPT
+```
+Prereq: A public server, connected in ChatGPT with OAuth
+Prompt: "Tell me when the next AH bonus week is published"
+Expect: ChatGPT subscribes by webhook; the server log has no "webhook" errors
 ```
