@@ -2,10 +2,15 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	appie "github.com/gwillem/appie-go"
@@ -43,7 +48,7 @@ func registerGetOrderHistory(s *server.MCPServer, deps Deps) {
 		mcp.WithTitleAnnotation("Albert Heijn: Order History"),
 		mcp.WithDescription(
 			"Get upcoming Albert Heijn online delivery orders (open fulfillments). "+
-				"Returns id, date, total_price, status, modifiable flag. "+
+				"Returns id, date, total_price, status, modifiable flag, closing_time (deadline for changes). "+
 				"Use the returned id with ah_reopen_order to edit a submitted order before its closing time.",
 		),
 		mcp.WithString("limit",
@@ -78,6 +83,7 @@ func registerGetOrderHistory(s *server.MCPServer, deps Deps) {
 			Status      string  `json:"status"`
 			ShoppingType string `json:"shopping_type,omitempty"`
 			Modifiable  bool    `json:"modifiable"`
+			ClosingTime string  `json:"closing_time,omitempty"`
 		}
 		results := make([]orderEntry, 0, len(fulfillments))
 		for i, f := range fulfillments {
@@ -96,6 +102,7 @@ func registerGetOrderHistory(s *server.MCPServer, deps Deps) {
 				Status:      f.Status,
 				ShoppingType: f.ShoppingType,
 				Modifiable:  isModifiable(f),
+				ClosingTime: f.ClosingDateTime,
 			})
 		}
 		return jsonResult(results)
@@ -130,53 +137,12 @@ func registerGetPastOrders(s *server.MCPServer, deps Deps) {
 
 		limit := req.GetInt("limit", 10)
 
-		const query = `query OrderFulfillmentsClosed {
-  orderFulfillments(status: CLOSED) {
-    result {
-      orderId
-      statusCode
-      statusDescription
-      shoppingType
-      transactionCompleted
-      totalPrice {
-        totalPrice { amount }
-      }
-      delivery {
-        status
-        slot {
-          date
-          dateDisplay
-          timeDisplay
-        }
-      }
-    }
-  }
-}`
-		type fulfillmentResult struct {
-			OrderID           int    `json:"orderId"`
-			StatusDescription string `json:"statusDescription"`
-			ShoppingType      string `json:"shoppingType"`
-			TotalPrice        struct {
-				TotalPrice struct {
-					Amount float64 `json:"amount"`
-				} `json:"totalPrice"`
-			} `json:"totalPrice"`
-			Delivery struct {
-				Status string `json:"status"`
-				Slot   struct {
-					Date        string `json:"date"`
-					DateDisplay string `json:"dateDisplay"`
-					TimeDisplay string `json:"timeDisplay"`
-				} `json:"slot"`
-			} `json:"delivery"`
+		if limit <= 0 {
+			limit = 10
 		}
-		type response struct {
-			OrderFulfillments struct {
-				Result []fulfillmentResult `json:"result"`
-			} `json:"orderFulfillments"`
-		}
-		var resp response
-		if err := c.DoGraphQL(ctx, query, nil, &resp); err != nil {
+
+		fulfillments, err := c.GetOrderHistory(ctx, limit)
+		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get past orders: %v", err)), nil
 		}
 
@@ -189,7 +155,7 @@ func registerGetPastOrders(s *server.MCPServer, deps Deps) {
 			ShoppingType string  `json:"shopping_type,omitempty"`
 		}
 		results := make([]orderEntry, 0)
-		for i, f := range resp.OrderFulfillments.Result {
+		for i, f := range fulfillments {
 			if i >= limit {
 				break
 			}
@@ -201,8 +167,8 @@ func registerGetPastOrders(s *server.MCPServer, deps Deps) {
 				ID:           f.OrderID,
 				Date:         date,
 				TimeWindow:   f.Delivery.Slot.TimeDisplay,
-				TotalPrice:   f.TotalPrice.TotalPrice.Amount,
-				Status:       f.StatusDescription,
+				TotalPrice:   f.TotalPrice,
+				Status:       f.Status,
 				ShoppingType: f.ShoppingType,
 			})
 		}
@@ -220,7 +186,7 @@ func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 		mcp.WithTitleAnnotation("Albert Heijn: Frequently Ordered Items"),
 		mcp.WithDescription(
 			"Get frequently ordered products by analysing order history. "+
-				"Fetches all fulfillments, expands each order's items, counts per product, "+
+				"Fetches open orders and at most the 50 most recent past orders, expands each order's items, counts per product, "+
 				"and returns products ordered at least min_order_count times. "+
 				"Returns product_name, product_id, order_count, last_ordered_date.",
 		),
@@ -242,45 +208,44 @@ func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 
 		minCount := req.GetInt("min_order_count", 3)
 
-		// Fetch both open and past (CLOSED) fulfillments so we have a full history.
 		openFulfillments, err := c.GetFulfillments(ctx)
 		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get open fulfillments: %v", err)), nil
 		}
+		const maxPastOrders = 50
+		pastFulfillments, err := c.GetOrderHistory(ctx, maxPastOrders)
+		if err != nil {
+			return errResult(fmt.Sprintf("Failed to get past orders: %v", err)), nil
+		}
+		if len(pastFulfillments) > maxPastOrders {
+			pastFulfillments = pastFulfillments[:maxPastOrders]
+		}
+		fulfillments := append(openFulfillments, pastFulfillments...)
 
-		const closedQuery = `query OrderFulfillmentsClosed {
-  orderFulfillments(status: CLOSED) {
-    result {
-      orderId
-      delivery { slot { date } }
-    }
-  }
-}`
-		type closedResult struct {
-			OrderID  int `json:"orderId"`
-			Delivery struct {
-				Slot struct{ Date string `json:"date"` } `json:"slot"`
-			} `json:"delivery"`
-		}
-		type closedResp struct {
-			OrderFulfillments struct {
-				Result []closedResult `json:"result"`
-			} `json:"orderFulfillments"`
-		}
-		var cr closedResp
-		_ = c.DoGraphQL(ctx, closedQuery, nil, &cr) // ignore error — CLOSED may not exist
+		// Product names by id, one map per order.
+		orders := make([]map[int]string, len(fulfillments))
 
-		type minFulfillment struct {
-			OrderID   int
-			OrderDate string
+		const concurrency = 5
+		sem := make(chan struct{}, concurrency)
+		var wg sync.WaitGroup
+
+		for i, f := range fulfillments {
+			wg.Add(1)
+			i, orderID, open := i, f.OrderID, i < len(openFulfillments)
+			go func() {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+
+				products, oErr := orderProducts(ctx, c, orderID, open)
+				if oErr != nil {
+					fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] Warning: could not fetch order %d: %v\n", orderID, oErr)
+					return
+				}
+				orders[i] = products
+			}()
 		}
-		var allFulfillments []minFulfillment
-		for _, f := range openFulfillments {
-			allFulfillments = append(allFulfillments, minFulfillment{OrderID: f.OrderID, OrderDate: f.Delivery.Slot.Date})
-		}
-		for _, f := range cr.OrderFulfillments.Result {
-			allFulfillments = append(allFulfillments, minFulfillment{OrderID: f.OrderID, OrderDate: f.Delivery.Slot.Date})
-		}
+		wg.Wait()
 
 		type productStats struct {
 			Name          string
@@ -289,26 +254,9 @@ func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 		}
 		stats := map[int]*productStats{}
 
-		for _, f := range allFulfillments {
-			orderDate := f.OrderDate
-
-			order, oErr := c.GetOrderDetails(ctx, f.OrderID)
-			if oErr != nil {
-				fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] Warning: could not fetch order %d: %v\n", f.OrderID, oErr)
-				continue
-			}
-			seen := map[int]bool{}
-			for _, item := range order.Items {
-				pid := item.ProductID
-				if seen[pid] {
-					continue
-				}
-				seen[pid] = true
-
-				name := ""
-				if item.Product != nil {
-					name = item.Product.Title
-				}
+		for i, products := range orders {
+			orderDate := fulfillments[i].Delivery.Slot.Date
+			for pid, name := range products {
 				if name == "" {
 					name = strconv.Itoa(pid)
 				}
@@ -347,10 +295,43 @@ func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 			}
 		}
 		sort.Slice(results, func(i, j int) bool {
-			return results[i].OrderCount > results[j].OrderCount
+			if results[i].OrderCount != results[j].OrderCount {
+				return results[i].OrderCount > results[j].OrderCount
+			}
+			return results[i].ProductID < results[j].ProductID
 		})
 		return jsonResult(results)
 	})
+}
+
+// orderProducts returns the names of the products in an order, by product id.
+// Open orders and past orders are served by different AH endpoints.
+func orderProducts(ctx context.Context, c *appie.Client, orderID int, open bool) (map[int]string, error) {
+	products := map[int]string{}
+	if open {
+		order, err := c.GetOrderDetails(ctx, orderID)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range order.Items {
+			name := ""
+			if item.Product != nil {
+				name = item.Product.Title
+			}
+			products[item.ProductID] = name
+		}
+		return products, nil
+	}
+	detail, err := c.GetFulfillmentDetail(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range detail.OrderLines {
+		if line.Product != nil {
+			products[line.Product.ID] = line.Product.Title
+		}
+	}
+	return products, nil
 }
 
 // --- ah_get_receipts ---
@@ -381,9 +362,8 @@ func registerGetReceipts(s *server.MCPServer, deps Deps) {
 
 		limit := req.GetInt("limit", 10)
 
-		receipts, err := c.GetReceipts(ctx)
-		if err != nil {
-			return errResult(fmt.Sprintf("Failed to get receipts: %v", err)), nil
+		if limit <= 0 {
+			limit = 10
 		}
 
 		type entry struct {
@@ -391,10 +371,10 @@ func registerGetReceipts(s *server.MCPServer, deps Deps) {
 			Date        string  `json:"date"`
 			TotalAmount float64 `json:"total_amount"`
 		}
-		results := make([]entry, 0, len(receipts))
-		for i, r := range receipts {
-			if i >= limit {
-				break
+		results := make([]entry, 0)
+		for r, err := range c.Receipts(ctx) {
+			if err != nil {
+				return errResult(fmt.Sprintf("Failed to get receipts: %v", err)), nil
 			}
 			// Reformat ISO datetime to readable date
 			date := r.Date
@@ -406,6 +386,9 @@ func registerGetReceipts(s *server.MCPServer, deps Deps) {
 				Date:        date,
 				TotalAmount: r.TotalAmount,
 			})
+			if len(results) >= limit {
+				break
+			}
 		}
 		return jsonResult(results)
 	})
@@ -420,6 +403,7 @@ func registerGetReceiptDetails(s *server.MCPServer, deps Deps) {
 			"Get full details of a single Albert Heijn in-store receipt (kassabon) by its id. "+
 				"Returns all purchased items with name, quantity, unit price and line total, "+
 				"plus any discounts and payment method. "+
+				"Items with a product_id can be used with ah_get_product and the shopping list and cart tools. "+
 				"Get the id from ah_get_receipts first.",
 		),
 		mcp.WithString("id",
@@ -454,6 +438,7 @@ func registerGetReceiptDetails(s *server.MCPServer, deps Deps) {
 			Quantity  int     `json:"quantity,omitempty"`
 			UnitPrice float64 `json:"unit_price,omitempty"`
 			Total     float64 `json:"total"`
+			ProductID int     `json:"product_id,omitempty"`
 		}
 		type discountEntry struct {
 			Name   string  `json:"name"`
@@ -477,6 +462,7 @@ func registerGetReceiptDetails(s *server.MCPServer, deps Deps) {
 				Quantity:  it.Quantity,
 				UnitPrice: it.UnitPrice,
 				Total:     it.Amount,
+				ProductID: it.WebshopID,
 			})
 		}
 		discounts := make([]discountEntry, 0, len(receipt.Discounts))
@@ -505,7 +491,9 @@ func registerGetOrderDetails(s *server.MCPServer, deps Deps) {
 		mcp.WithDescription(
 			"Get the full item list for a specific Albert Heijn delivery order by its ID. "+
 				"Returns all products with names, quantities, and prices. "+
-				"Get order_id from ah_get_order_history.",
+				"Delivered orders also have delivered_quantity and invoice_id, and their item "+
+				"prices are today's prices, not the price paid. "+
+				"Get order_id from ah_get_order_history or ah_get_past_orders.",
 		),
 		mcp.WithString("order_id",
 			mcp.Required(),
@@ -529,16 +517,12 @@ func registerGetOrderDetails(s *server.MCPServer, deps Deps) {
 			return errResult("order_id is required"), nil
 		}
 
-		order, err := c.GetOrderDetails(ctx, orderID)
-		if err != nil {
-			return errResult(fmt.Sprintf("Failed to get order details for %d: %v", orderID, err)), nil
-		}
-
 		type itemEntry struct {
-			ProductID int     `json:"product_id"`
-			Name      string  `json:"name,omitempty"`
-			Quantity  int     `json:"quantity"`
-			Price     float64 `json:"price,omitempty"`
+			ProductID         int     `json:"product_id"`
+			Name              string  `json:"name,omitempty"`
+			Quantity          int     `json:"quantity"`
+			DeliveredQuantity *int    `json:"delivered_quantity,omitempty"`
+			Price             float64 `json:"price,omitempty"`
 		}
 		type orderResult struct {
 			ID            string      `json:"id"`
@@ -546,6 +530,45 @@ func registerGetOrderDetails(s *server.MCPServer, deps Deps) {
 			Items         []itemEntry `json:"items"`
 			TotalPrice    float64     `json:"total_price"`
 			TotalDiscount float64     `json:"total_discount,omitempty"`
+			InvoiceID     string      `json:"invoice_id,omitempty"`
+		}
+
+		order, err := c.GetOrderDetails(ctx, orderID)
+		if err != nil && !errors.Is(err, appie.ErrOrderNotFound) {
+			return errResult(fmt.Sprintf("Failed to get order details for %d: %v", orderID, err)), nil
+		}
+
+		// Past orders are only available as a fulfillment.
+		if err != nil || len(order.Items) == 0 {
+			detail, dErr := c.GetFulfillmentDetail(ctx, orderID)
+			switch {
+			case dErr == nil:
+				items := make([]itemEntry, 0, len(detail.OrderLines))
+				for _, line := range detail.OrderLines {
+					if line.Product == nil {
+						continue
+					}
+					delivered := line.AllocatedQuantity
+					items = append(items, itemEntry{
+						ProductID:         line.Product.ID,
+						Name:              line.Product.Title,
+						Quantity:          line.Quantity,
+						DeliveredQuantity: &delivered,
+						Price:             line.Product.CurrentPrice,
+					})
+				}
+				return jsonResult(orderResult{
+					ID:            strconv.Itoa(detail.OrderID),
+					State:         detail.Delivery.Status,
+					Items:         items,
+					TotalPrice:    detail.TotalPrice,
+					TotalDiscount: detail.Discount,
+					InvoiceID:     detail.InvoiceID,
+				})
+			// An empty order that was never submitted has no fulfillment.
+			case err != nil || !errors.Is(dErr, appie.ErrOrderNotFound):
+				return errResult(fmt.Sprintf("Failed to get order details for %d: %v", orderID, dErr)), nil
+			}
 		}
 
 		items := make([]itemEntry, 0, len(order.Items))
@@ -848,7 +871,7 @@ func registerUpdateOrderItems(s *server.MCPServer, deps Deps) {
 			"Add, update, or remove items from the currently active AH order. "+
 				"Set quantity=0 to remove an item. "+
 				"Use after ah_reopen_order to edit a submitted delivery order. "+
-				"Returns confirmation of the update.",
+				"Reads the order back and returns an error if the change was not applied.",
 		),
 		mcp.WithArray("items",
 			mcp.Required(),
@@ -909,6 +932,20 @@ func registerUpdateOrderItems(s *server.MCPServer, deps Deps) {
 			return errResult(fmt.Sprintf("Failed to update order items: %v", err)), nil
 		}
 
+		// AH can report success without changing a reopened order.
+		order, err := c.GetOrder(ctx)
+		if err != nil {
+			return mcp.NewToolResultText(fmt.Sprintf(
+				"The update was sent but could not be verified: %v. Check the order in the AH app.", err,
+			)), nil
+		}
+		if ids := unappliedProducts(orderItems, order.Items); len(ids) > 0 {
+			return errResult(fmt.Sprintf(
+				"The change was not applied for product id(s) %s. Please make this change in the AH app.",
+				strings.Join(ids, ", "),
+			)), nil
+		}
+
 		added, removed := 0, 0
 		for _, it := range orderItems {
 			if it.Quantity == 0 {
@@ -922,6 +959,25 @@ func registerUpdateOrderItems(s *server.MCPServer, deps Deps) {
 			added, removed,
 		)), nil
 	})
+}
+
+// unappliedProducts returns the ids of requested products whose quantity in the
+// order differs from the requested one.
+func unappliedProducts(requested, ordered []appie.OrderItem) []string {
+	want, got := map[int]int{}, map[int]int{}
+	for _, it := range requested {
+		want[it.ProductID] += it.Quantity
+	}
+	for _, it := range ordered {
+		got[it.ProductID] += it.Quantity
+	}
+	var ids []string
+	for _, pid := range slices.Sorted(maps.Keys(want)) {
+		if got[pid] != want[pid] {
+			ids = append(ids, strconv.Itoa(pid))
+		}
+	}
+	return ids
 }
 
 // --- ah_revert_order ---
@@ -976,7 +1032,8 @@ func registerGetFulfillments(s *server.MCPServer, deps Deps) {
 		mcp.WithDescription(
 			"Get all open/upcoming Albert Heijn order fulfillments. "+
 				"Returns one entry per open fulfillment with id, date, time_window, total_price, status, "+
-				"shopping_type, modifiable, delivery_method, and delivery_address_postal_code (no street/city). "+
+				"shopping_type, modifiable, closing_time (deadline for changes), delivery_method, "+
+				"and delivery_address_postal_code (no street/city). "+
 				"Distinct from ah_get_order_history, which limits and reformats the same data.",
 		),
 	)
@@ -1007,6 +1064,7 @@ func registerGetFulfillments(s *server.MCPServer, deps Deps) {
 			Modifiable                bool    `json:"modifiable"`
 			DeliveryMethod            string  `json:"delivery_method,omitempty"`
 			DeliveryAddressPostalCode string  `json:"delivery_address_postal_code,omitempty"`
+			ClosingTime               string  `json:"closing_time,omitempty"`
 		}
 		results := make([]entry, 0, len(fulfillments))
 		for _, f := range fulfillments {
@@ -1024,6 +1082,7 @@ func registerGetFulfillments(s *server.MCPServer, deps Deps) {
 				Modifiable:                isModifiable(f),
 				DeliveryMethod:            f.Delivery.Method,
 				DeliveryAddressPostalCode: f.Delivery.Address.PostalCode,
+				ClosingTime:               f.ClosingDateTime,
 			})
 		}
 		return jsonResult(results)
