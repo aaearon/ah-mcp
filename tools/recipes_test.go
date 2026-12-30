@@ -119,6 +119,41 @@ func TestGetRecipeWithNullObjects(t *testing.T) {
 	assertJSON(t, text, `{"id":7,"title":"Leeg","description":"","ingredients":[],"steps":[]}`)
 }
 
+func TestGetRecipeServings(t *testing.T) {
+	const resp = `{"data":{"recipe":{"id":7,"title":"Soep","servings":{"number":4,"type":"personen"}}}}`
+	for _, tc := range []struct {
+		servings any
+		variable any
+		want     string
+	}{
+		{nil, nil, `"number":4`},
+		{float64(6), float64(6), `"number":6`},
+		{"6", float64(6), `"number":6`},
+	} {
+		s, reqs := fakeRecipes(t, resp)
+		args := map[string]any{"recipe_id": "7"}
+		if tc.servings != nil {
+			args["servings"] = tc.servings
+		}
+		text, isErr := callTool(t, s, "ah_get_recipe", args)
+		if isErr {
+			t.Fatal(text)
+		}
+		if !strings.Contains(strings.ReplaceAll(text, ": ", ":"), tc.want) {
+			t.Errorf("servings %v: want %s in %s", tc.servings, tc.want, text)
+		}
+		req := (*reqs)[0]
+		if req.Variables["servings"] != tc.variable {
+			t.Errorf("servings %v: variables %+v", tc.servings, req.Variables)
+		}
+		for _, want := range []string{"$servings: Int", "recipe(id: $id, servings: $servings)"} {
+			if !strings.Contains(req.Query, want) {
+				t.Errorf("query lacks %q: %s", want, req.Query)
+			}
+		}
+	}
+}
+
 func TestRecipeErrors(t *testing.T) {
 	for _, tc := range []struct {
 		tool, resp, want string
@@ -129,6 +164,8 @@ func TestRecipeErrors(t *testing.T) {
 		{"ah_get_recipe", `{"data":{"recipe":null}}`, "may not exist", map[string]any{"recipe_id": "9"}, 1},
 		{"ah_get_recipe", `{}`, "recipe_id", map[string]any{"recipe_id": "abc"}, 0},
 		{"ah_get_recipe", `{}`, "recipe_id", map[string]any{"recipe_id": "0"}, 0},
+		{"ah_get_recipe", `{}`, "servings", map[string]any{"recipe_id": "9", "servings": 51}, 0},
+		{"ah_get_recipe", `{}`, "servings", map[string]any{"recipe_id": "9", "servings": "many"}, 0},
 		{"ah_search_recipes", `{}`, "query is required", map[string]any{}, 0},
 		{"ah_search_recipes", `{"errors":[{"message":"boom"}]}`, "boom", map[string]any{"query": "soep"}, 1},
 	} {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"math"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,7 @@ import (
 func RegisterRecipeTools(s *server.MCPServer, deps Deps) {
 	registerSearchRecipes(s, deps)
 	registerGetRecipe(s, deps)
+	registerAddRecipeToShoppingList(s, deps)
 }
 
 func recipeClient(ctx context.Context, deps Deps) (*appie.Client, *mcp.CallToolResult) {
@@ -32,12 +34,37 @@ func recipeClient(ctx context.Context, deps Deps) (*appie.Client, *mcp.CallToolR
 	return c, nil
 }
 
+// recipeVariables returns the variables of a recipe query; 0 servings means AH's default.
+func recipeVariables(id, servings int) map[string]any {
+	vars := map[string]any{"id": id}
+	if servings > 0 {
+		vars["servings"] = servings
+	}
+	return vars
+}
+
+// recipeServingsArg reads the optional servings argument; 0 means not given.
+func recipeServingsArg(req mcp.CallToolRequest) (int, error) {
+	raw := req.GetArguments()["servings"]
+	if raw == nil || raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseFloat(fmt.Sprint(raw), 64)
+	if err != nil || n != math.Trunc(n) || n < 1 || n > 50 {
+		return 0, fmt.Errorf("servings must be a whole number from 1 to 50")
+	}
+	return int(n), nil
+}
+
 // --- ah_search_recipes ---
 
 func registerSearchRecipes(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_search_recipes",
 		mcp.WithTitleAnnotation("Albert Heijn: Search Recipes"),
 		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithDescription(
 			"Search Albert Heijn Allerhande recipes. Dutch search terms give the best results, "+
 				"e.g. 'pasta', 'ovenschotel kip', 'vegetarische curry'. "+
@@ -108,7 +135,7 @@ func registerSearchRecipes(s *server.MCPServer, deps Deps) {
 
 // --- ah_get_recipe ---
 
-const recipeQuery = `query($id: Int!) { recipe(id: $id) { id title description cookTime ovenTime waitTime servings { number type } ingredients { text quantity quantityUnit { singular plural } name { singular plural } } preparation { steps } nutritions { energy { value unit } protein { value unit } carbohydrates { value unit } fat { value unit } } } }`
+const recipeQuery = `query($id: Int!, $servings: Int) { recipe(id: $id, servings: $servings) { id title description cookTime ovenTime waitTime servings { number type } ingredients { text quantity quantityUnit { singular plural } name { singular plural } } preparation { steps } nutritions { energy { value unit } protein { value unit } carbohydrates { value unit } fat { value unit } } } }`
 
 type recipeWord struct {
 	Singular string `json:"singular"`
@@ -160,15 +187,23 @@ func registerGetRecipe(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_recipe",
 		mcp.WithTitleAnnotation("Albert Heijn: Recipe Details"),
 		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(true),
+		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithDescription(
 			"Get an Albert Heijn Allerhande recipe: times, ingredients, preparation steps and nutrition per serving. "+
-				"Ingredient quantities are for the number of servings in the result; scale them if the user cooks for a different number. "+
-				"To shop for the recipe, search each ingredient name with ah_search_products "+
-				"(or all of them with ah_search_products_bulk), then add the products with ah_add_to_shopping_list.",
+				"Ingredient quantities are for the number of servings in the result. "+
+				"If the user cooks for a different number, pass servings: AH scales the ingredients, so do not scale them by hand. "+
+				"To shop for the recipe, use ah_add_recipe_to_shopping_list.",
 		),
 		mcp.WithString("recipe_id",
 			mcp.Required(),
 			mcp.Description("Numeric recipe ID from ah_search_recipes"),
+		),
+		mcp.WithNumber("servings",
+			mcp.Description("Number of servings to scale the ingredients to (default: the recipe's own)"),
+			mcp.Min(1),
+			mcp.Max(50),
 		),
 	)
 	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -179,6 +214,10 @@ func registerGetRecipe(s *server.MCPServer, deps Deps) {
 		id := req.GetInt("recipe_id", 0)
 		if id <= 0 {
 			return errResult("recipe_id must be a positive integer"), nil
+		}
+		servings, err := recipeServingsArg(req)
+		if err != nil {
+			return errResult(err.Error()), nil
 		}
 
 		var resp struct {
@@ -208,7 +247,7 @@ func registerGetRecipe(s *server.MCPServer, deps Deps) {
 			} `json:"recipe"`
 		}
 		if err := withRetry(ctx, "ah_get_recipe", func() error {
-			return c.DoGraphQL(ctx, recipeQuery, map[string]any{"id": id}, &resp)
+			return c.DoGraphQL(ctx, recipeQuery, recipeVariables(id, servings), &resp)
 		}); err != nil {
 			LogError("ah_get_recipe", "failed id=%d err=%v", id, err)
 			return errResult(fmt.Sprintf("Failed to get recipe %d (it may not exist): %v", id, err)), nil
@@ -247,6 +286,13 @@ func registerGetRecipe(s *server.MCPServer, deps Deps) {
 				Quantity: in.Quantity,
 				Unit:     in.QuantityUnit.form(in.Quantity),
 			})
+		}
+		// AH scales the ingredients but keeps reporting the default number of servings.
+		if servings > 0 {
+			if out.Servings == nil {
+				out.Servings = &recipeServings{}
+			}
+			out.Servings.Number = servings
 		}
 		if r.Preparation != nil {
 			for _, step := range r.Preparation.Steps {
