@@ -26,6 +26,7 @@ go vet ./... && go test -race ./...   # CI also checks gofmt, go mod tidy and go
 - Prefer a parameter on an existing tool to a new tool: overlapping tools make the model choose worse.
 - Tools that cannot be undone need `confirm="yes"` and say so.
 - An error says what to do next. Never report success that AH did not confirm.
+- In output `price` is the regular price and `bonus_price` the discounted one; see `tools/price.go`.
 - Return data with `jsonResult`. Never put a member's own data in `GlobalCache`: it is shared between accounts.
 - Update the tables in `README.md`.
 

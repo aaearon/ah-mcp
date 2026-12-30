@@ -37,7 +37,7 @@ type offerItem struct {
 	ID                 int     `json:"id,omitempty"`
 	BonusSegmentID     string  `json:"bonus_segment_id,omitempty"`
 	Title              string  `json:"title"`
-	OriginalPrice      float64 `json:"original_price,omitempty"`
+	Price              float64 `json:"price,omitempty"` // regular
 	BonusPrice         float64 `json:"bonus_price"`
 	DiscountPercentage float64 `json:"discount_percentage,omitempty"`
 	BonusMechanism     string  `json:"bonus_mechanism,omitempty"`
@@ -48,7 +48,7 @@ func offerSummary(p appie.Product) offerItem {
 		ID:             p.ID,
 		BonusSegmentID: p.BonusSegmentID,
 		Title:          p.Title,
-		OriginalPrice:  p.Price.Was,
+		Price:          p.Price.Was,
 		BonusPrice:     p.Price.Now,
 		BonusMechanism: p.BonusMechanism,
 	}
@@ -223,7 +223,7 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 				"Supports optional keyword filter to find e.g. cheese on bonus: set query='kaas'. "+
 				"Group deals (e.g. '2+1 gratis', 'Alle yoghurt 25% korting') have id=0 and a non-empty bonus_segment_id — "+
 				"pass that, with the same week, to ah_get_bonus_group_products to see the individual products in the group. "+
-				"Returns id, bonus_segment_id, title, original_price, bonus_price, discount_percentage, bonus_mechanism.",
+				"Returns id, bonus_segment_id, title, price (regular), bonus_price, discount_percentage, bonus_mechanism.",
 		),
 		mcp.WithInteger("limit",
 			mcp.Description("Maximum number of results to return (default 20, max 200)"),

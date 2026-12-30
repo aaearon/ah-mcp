@@ -97,7 +97,7 @@ Expect: Same as 3.4 plus nutritional_info array (calories, fat, protein, etc.)
 ```
 Prompt: "What is currently on bonus at AH?"
 Tool:   ah_get_bonus_offers
-Expect: List of products with original_price, bonus_price, discount_percentage, bonus_mechanism
+Expect: List of products with price (regular), bonus_price, discount_percentage, bonus_mechanism
 ```
 
 ### 4.2 Filtered bonus search

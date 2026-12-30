@@ -142,3 +142,22 @@ func TestBonusOffersAtMost200(t *testing.T) {
 		t.Errorf("got %d offers", len(got))
 	}
 }
+
+func TestBonusOfferPrices(t *testing.T) {
+	s, _ := fakeAHLists(t, func(r recordedRequest) (int, string) {
+		if strings.Contains(r.Path, "/metadata") {
+			return 200, bonusMetadataJSON
+		}
+		return 200, `{"bonusGroupOrProducts":[
+		 {"product":{"webshopId":1,"title":"Melk","isBonus":true,"currentPrice":1.5,"priceBeforeBonus":2}},
+		 {"product":{"webshopId":2,"title":"Kaas","isBonus":true,"currentPrice":3}},
+		 {"bonusGroup":{"id":"G","segmentDescription":"Alle yoghurt"}}]}`
+	})
+	text, _ := callTool(t, s, "ah_get_bonus_offers", nil)
+	want := `[{"id":1,"title":"Melk","price":2,"bonus_price":1.5,"discount_percentage":25},` +
+		`{"id":2,"title":"Kaas","bonus_price":3},` +
+		`{"bonus_segment_id":"G","title":"Alle yoghurt","bonus_price":0}]`
+	if text != want {
+		t.Errorf("got %s", text)
+	}
+}

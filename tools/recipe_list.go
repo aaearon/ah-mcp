@@ -29,15 +29,10 @@ type recipeSuggestion struct {
 	ProductSuggestion *struct {
 		Quantity int `json:"quantity"`
 		Product  *struct {
-			ID            int    `json:"id"`
-			Title         string `json:"title"`
-			SalesUnitSize string `json:"salesUnitSize"`
-			PriceV2       *struct {
-				Now      *ahAmount `json:"now"`
-				Discount *struct {
-					Description string `json:"description"`
-				} `json:"discount"`
-			} `json:"priceV2"`
+			ID            int      `json:"id"`
+			Title         string   `json:"title"`
+			SalesUnitSize string   `json:"salesUnitSize"`
+			PriceV2       *ahPrice `json:"priceV2"`
 		} `json:"product"`
 	} `json:"productSuggestion"`
 }
@@ -49,6 +44,7 @@ type recipeListEntry struct {
 	Unit       string  `json:"unit"`
 	Quantity   int     `json:"quantity"`
 	Price      float64 `json:"price"`
+	BonusPrice float64 `json:"bonus_price,omitempty"`
 	IsBonus    bool    `json:"is_bonus"`
 }
 
@@ -216,12 +212,7 @@ func registerAddRecipeToShoppingList(s *server.MCPServer, deps Deps) {
 					Unit:       p.SalesUnitSize,
 					Quantity:   min(max(sg.ProductSuggestion.Quantity, 1), maxPacks),
 				}
-				if price := p.PriceV2; price != nil {
-					if price.Now != nil {
-						entry.Price = price.Now.Amount
-					}
-					entry.IsBonus = price.Discount != nil
-				}
+				entry.Price, entry.BonusPrice, entry.IsBonus, _ = p.PriceV2.prices()
 				out.Added = append(out.Added, entry)
 				addPacks(quantities, p.ID, entry.Quantity)
 			}

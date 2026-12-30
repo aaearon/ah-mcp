@@ -89,7 +89,7 @@ func writtenQuantities(t *testing.T, reqs []recordedRequest) map[int]int {
 }
 
 const (
-	entryGehakt = `{"ingredient":"400 g gehakt","product_id":100,"product":"AH Half-om-half gehakt","unit":"300 g","quantity":2,"price":3.5,"is_bonus":true}`
+	entryGehakt = `{"ingredient":"400 g gehakt","product_id":100,"product":"AH Half-om-half gehakt","unit":"300 g","quantity":2,"price":4,"bonus_price":3.5,"is_bonus":true}`
 	entryBoter  = `{"ingredient":"50 g ongezouten boter","product_id":300,"product":"AH Roomboter","unit":"250 g","quantity":1,"price":2.5,"is_bonus":false}`
 	entryUi     = `{"ingredient":"2 uien","product_id":11,"product":"AH Uien","unit":"1 kg","quantity":1,"price":1.2,"is_bonus":false}`
 	entrySjalot = `{"ingredient":"1 sjalot","product_id":11,"product":"AH Uien","unit":"1 kg","quantity":1,"price":1.2,"is_bonus":false}`

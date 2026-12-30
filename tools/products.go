@@ -33,17 +33,6 @@ type productItem struct {
 	ImageURL       string  `json:"image_url,omitempty"`
 }
 
-// prices returns the regular price, and the bonus price if there is one.
-func prices(p appie.Product) (price, bonusPrice float64) {
-	if !p.IsBonus {
-		return p.Price.Now, 0
-	}
-	if p.Price.Was == 0 {
-		return p.Price.Now, p.Price.Now
-	}
-	return p.Price.Was, p.Price.Now
-}
-
 func imageURL(p appie.Product) string {
 	if len(p.Images) == 0 {
 		return ""
