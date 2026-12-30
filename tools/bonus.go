@@ -147,13 +147,9 @@ func appendSectionProducts(products []appie.Product, seen map[string]bool, sec b
 }
 
 // getPreviouslyBoughtBonusProducts fetches the offers on products the member
-// bought before, for the current or the next period. This is the member's own
+// bought before in a period. This is the member's own
 // data, so it must not go into GlobalCache.
-func getPreviouslyBoughtBonusProducts(ctx context.Context, c *appie.Client, week string) ([]appie.Product, error) {
-	period, err := getBonusPeriod(ctx, c, week)
-	if err != nil {
-		return nil, fmt.Errorf("get bonus period: %w", err)
-	}
+func getPreviouslyBoughtBonusProducts(ctx context.Context, c *appie.Client, period bonusPeriod) ([]appie.Product, error) {
 	params := url.Values{"application": {"AHWEBSHOP"}, "date": {period.StartDate}}
 	path := "/mobile-services/bonuspage/v2/section/previously-bought?" + params.Encode()
 	var sec bonusSection
@@ -262,7 +258,10 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 				return errResult(fmt.Sprintf("Failed to get spotlight bonus offers: %v", err)), nil
 			}
 		} else if req.GetBool("previously_bought", false) {
-			products, err = getPreviouslyBoughtBonusProducts(ctx, c, week)
+			var period bonusPeriod
+			if period, err = getBonusPeriod(ctx, c, week); err == nil {
+				products, err = getPreviouslyBoughtBonusProducts(ctx, c, period)
+			}
 			if err != nil {
 				return errResult(fmt.Sprintf("Failed to get previously bought bonus offers: %v", err)), nil
 			}
