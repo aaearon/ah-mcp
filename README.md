@@ -57,6 +57,8 @@ Authentication is handled entirely through a reverse-proxy OAuth flow — no tok
 | Claude Desktop | Streamable HTTP | ✅ tested |
 | Claude.ai (web) | Streamable HTTP | ✅ tested |
 
+Supports MCP protocol versions up to `2026-07-28`, and [MCP Events](#events) on `stdio` and `streamable-http`.
+
 ## Quick start (pre-built binary)
 
 1. Download the latest binary from Releases.
@@ -77,7 +79,7 @@ cd ah-mcp
 go build -o ah-mcp .
 ```
 
-Requires Go 1.23+.
+Requires Go 1.27.5+ (an older Go toolchain downloads it automatically).
 
 ## Environment variables
 
@@ -89,7 +91,7 @@ Requires Go 1.23+.
 | `AH_MCP_BASE_URL` | `http://localhost:3000` | Public base URL advertised to MCP clients. **Must be set for remote deployments** — otherwise clients receive a `localhost` URL they cannot reach. Example: `https://myserver.example.com` |
 | `AH_TOKENS_PATH` | `~/.config/ah-mcp/tokens.json` | Override the XDG token storage path. Directory is created automatically (mode `0700`). File is written with mode `0600`. |
 | `AH_REMOTE` | `false` | Set to `true` to enable remote mode (same as `--remote` flag). Disables automatic browser opening on login. |
-| `AH_MCP_TOKEN` | *(unset)* | Secret token required to access the SSE server. When set, all requests must supply it via `Authorization: Bearer <token>` header or `?token=<token>` query parameter. Strongly recommended for public deployments. |
+| `AH_MCP_TOKEN` | *(unset)* | Secret token required to access the HTTP server (`sse` and `streamable-http`), and to offer [events](#events) by webhook. When set, all requests must supply it via `Authorization: Bearer <token>` header or `?token=<token>` query parameter. Strongly recommended for public deployments. |
 
 Copy `.env.example` to `.env` and uncomment lines you want to change.
 
@@ -266,9 +268,9 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | `ah_get_past_orders` | Past/delivered orders. |
 | `ah_get_order_details` | Full item list for a specific past or upcoming order. |
 | `ah_get_frequent_items` | Products you order most often, ranked by frequency. |
-| `ah_reopen_order` | Unlock a submitted order for editing (before closing time). ⚠️ unconfirmed |
-| `ah_update_order_items` | Add/change/remove items in a reopened order. ⚠️ unconfirmed |
-| `ah_revert_order` | Resubmit a reopened order. **Always call this after `ah_reopen_order`.** ⚠️ unconfirmed |
+| `ah_reopen_order` | Unlock a submitted order for editing (before closing time). Edits count only after the user confirms the order in the AH app. |
+| `ah_update_order_items` | Add/change/remove items in a reopened order. |
+| `ah_revert_order` | Discard edits to a reopened order and restore the previously submitted version. **Does not save changes.** |
 
 ### Shopping list
 
@@ -278,7 +280,6 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | `ah_add_to_shopping_list` | Add products by ID and quantity. |
 | `ah_add_free_text_to_shopping_list` | Add a free-text reminder (no product ID needed). |
 | `ah_remove_from_shopping_list` | Remove items by product ID or free-text name. |
-| `ah_check_shopping_list_item` | Tick or untick an item on the list. ⚠️ broken (listItemId=0 in API) |
 | `ah_clear_shopping_list` | Remove all items from the list. Requires `confirm=yes`. |
 | `ah_shopping_list_to_order` | Move all unchecked product items from your list to the cart. |
 | `ah_get_favorite_lists` | List all named favourite lists with IDs. |
@@ -299,7 +300,32 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 |---|---|
 | `ah_get_member_profile` | Your name, email, and bonus card number. |
 
+## Events
+
+The server implements the [MCP Events extension](https://modelcontextprotocol.io/extensions/events/overview) (`io.modelcontextprotocol/events`, Beta), so a client that supports it can start working when something happens at AH. Other clients see no difference.
+
+| Event | Arguments | Fires when | Checked every |
+|---|---|---|---|
+| `bonus.week_published` | – | The offers of a new bonus week are published | 30 min |
+| `product.bonus_started` | `product_ids` (1–20) | One of the products goes on bonus, or its deal changes | 15 min |
+| `order.status_changed` | – | An online order is placed or changes status | 5 min |
+| `receipt.created` | – | A new in-store receipt is available | 10 min |
+
+| Delivery | Available on | Notes |
+|---|---|---|
+| Poll (`events/poll`) | `stdio`, `streamable-http` | |
+| Push (`events/stream`) | `stdio`, `streamable-http` | |
+| Webhook (`events/subscribe`) | `streamable-http` with `AH_MCP_TOKEN` | Public `https` callbacks only. Subscriptions last at most an hour unless refreshed, and are kept in memory. |
+
+- You must be logged in, as for the tools.
+- AH has no event feed: the server compares AH's current state with the state in the client's cursor. If something changes twice between two checks, you get one event.
+- Clients that support events are listed in the [client matrix](https://modelcontextprotocol.io/extensions/client-matrix). In Claude Code, start with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude` and ask which events it can subscribe to; claude.ai connectors do not support them yet.
+- ChatGPT follows an earlier draft of the extension (another capability field and error codes), so it does not find these events yet.
+
 ## Troubleshooting
+
+**403 "unexpected Host header"**
+Without `AH_MCP_TOKEN`, `streamable-http` accepts requests over loopback only for `localhost` and the host in `AH_MCP_BASE_URL`, to keep websites from reaching it through your browser. If a reverse proxy runs on the same machine, set `AH_MCP_BASE_URL` to the public URL, or set a token.
 
 **Port conflict on 9876 or 3000**
 Change via `AH_CALLBACK_PORT` or `AH_MCP_PORT` in your `.env`.

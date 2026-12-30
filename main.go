@@ -5,7 +5,10 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"runtime/debug"
 	"strconv"
@@ -13,8 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mark3labs/mcp-go/server"
+	"github.com/aaearon/ah-mcp/events"
 	"github.com/aaearon/ah-mcp/tools"
+	"github.com/mark3labs/mcp-go/server"
 )
 
 // version is set at build time via -ldflags="-X main.version=v1.2.3"
@@ -71,11 +75,11 @@ func main() {
 	}
 
 	// Build MCP server.
-	s := server.NewMCPServer(
-		"Albert Heijn",
-		version,
-		server.WithLogging(),
-	)
+	opts := []server.ServerOption{server.WithLogging()}
+	if *transport != "sse" && *transport != "" { // the legacy SSE transport predates MCP Events
+		opts = append(opts, server.WithExtensions(map[string]any{events.ExtensionID: map[string]any{}}))
+	}
+	s := server.NewMCPServer("Albert Heijn", version, opts...)
 
 	// Build dependency bundle.
 	deps := tools.Deps{
@@ -114,7 +118,8 @@ func main() {
 	case "stdio":
 		fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] Starting in stdio mode (version: %s, appie-go: %s)\n", version, appieVer)
 		stdioSrv := server.NewStdioServer(s)
-		if err := stdioSrv.Listen(ctx, os.Stdin, os.Stdout); err != nil {
+		ev := events.NewServer(tools.EventTypes(deps), "", logEvents)
+		if err := ev.Stdio(ctx, os.Stdin, os.Stdout, stdioSrv.Listen); err != nil {
 			fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] stdio server error: %v\n", err)
 			os.Exit(1)
 		}
@@ -143,10 +148,17 @@ func main() {
 		httpSrv := server.NewStreamableHTTPServer(s,
 			server.WithEndpointPath("/mcp"),
 			server.WithHeartbeatInterval(5*time.Second),
+			server.WithDisableLocalhostProtection(true), // rebindingGuard covers events/* too
 		)
-		var handler http.Handler = httpSrv
+		principal := ""
 		if mcpToken != "" {
-			handler = simpleAuthMiddleware(mcpToken, httpSrv)
+			principal = "AH_MCP_TOKEN" // everyone with the token is the same caller
+		}
+		handler := events.NewServer(tools.EventTypes(deps), principal, logEvents).HTTP("/mcp", httpSrv)
+		if mcpToken != "" {
+			handler = simpleAuthMiddleware(mcpToken, handler)
+		} else {
+			handler = rebindingGuard(baseURL, handler)
 		}
 		httpServer := &http.Server{Addr: addr, Handler: handler}
 		if err := httpServer.ListenAndServe(); err != nil {
@@ -157,6 +169,33 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] Unknown transport %q. Use 'sse', 'streamable-http', or 'stdio'.\n", *transport)
 		os.Exit(1)
 	}
+}
+
+func logEvents(format string, args ...any) { tools.LogWarn("events", format, args...) }
+
+// rebindingGuard protects a server without a token against DNS rebinding, where a
+// website points its own domain at this machine to read data through the user's
+// browser. Over loopback it accepts only a loopback host name or that of baseURL,
+// which a reverse proxy on this machine may pass on.
+func rebindingGuard(baseURL string, next http.Handler) http.Handler {
+	publicHost := ""
+	if u, err := url.Parse(baseURL); err == nil {
+		publicHost = u.Hostname()
+	}
+	isLoopback := func(host string) bool {
+		ip, err := netip.ParseAddr(host)
+		return strings.EqualFold(host, "localhost") || err == nil && ip.Unmap().IsLoopback()
+	}
+	hostname := func(hostport string) string { return (&url.URL{Host: hostport}).Hostname() }
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+		host := hostname(r.Host)
+		if local != nil && isLoopback(hostname(local.String())) && !isLoopback(host) && !strings.EqualFold(host, publicHost) {
+			http.Error(w, "Forbidden: unexpected Host header", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // envOr returns the value of the named environment variable or the default.

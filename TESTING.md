@@ -1,6 +1,6 @@
 # ah-mcp Manual Testing Scenarios
 
-Covers all 28 MCP tools in a logical order. Run these from any MCP client (Claude Desktop recommended).
+Covers the MCP tools in a logical order. Automated tests: `go test -race ./...`. Run these from any MCP client (Claude Desktop recommended).
 Each scenario shows the prompt to use and what a passing result looks like.
 
 > **Testing status (v1.0.0):** Tested with **Claude Desktop** in **stdio mode** only.
@@ -191,23 +191,6 @@ Tool:   ah_remove_from_shopping_list  names=["verse bloemen"]
 Expect: "Removed from shopping list: verse bloemen"
 ```
 
-### 6.6 Check an item ⚠️ NOT WORKING
-```
-⚠️ KNOWN BROKEN: The AH v2 Boodschappenlijst API returns listItemId=0 for all items,
-   so per-item check/uncheck is impossible via this endpoint.
-   This can only be done in the AH app directly.
-
-Prereq: item_id from step 6.1
-Prompt: "Mark item <item_id> as checked on my shopping list"
-Tool:   ah_check_shopping_list_item  item_id=<id>  checked=true
-Expect: "Item <id> marked as checked."  ← will fail (no real item IDs)
-```
-
-### 6.7 Uncheck an item ⚠️ NOT WORKING
-```
-⚠️ Same limitation as 6.6 — listItemId is always 0.
-```
-
 ### 6.8 View favourite lists
 ```
 Prompt: "Show all my AH favourite lists"
@@ -339,12 +322,14 @@ Expect: Products sorted by order_count descending
 Note:   Scans both open and closed fulfillments; returns empty if no order history available
 ```
 
-### 8.5 Edit a submitted order ⚠️ UNCONFIRMED
+### 8.5 Edit a submitted order
 ```
-⚠️ UNCONFIRMED: The API calls succeed (reopen → add → revert) but changes did not
-   appear on the AH website or in ah_get_order_details during testing. This may only
-   work on orders in CONFIRMED state (not UNCONFIRMED). Needs further investigation.
-   Do NOT rely on this for real order modifications until confirmed.
+Note: orderRevert DISCARDS the edits made since orderReopen — that is why changes
+   "did not appear" after reopen → add → revert. Reported in mrserzhan/ah-mcp#19 for a CONFIRMED order:
+   after reopen + add, the active order shows the new item and total; after revert
+   the order is CONFIRMED again with the original items. Keeping edits presumably
+   requires confirming the order in the AH app before its closing time (no API call
+   for that is known); use revert only to abandon an edit.
 
 Prereq: An order from 8.1 where modifiable=true and state=CONFIRMED
 
@@ -358,10 +343,11 @@ Prompt: "Add product <id> quantity 2 to the reopened order"
 Tool:   ah_update_order_items  items=[{"product_id":<id>,"quantity":2}]
 Expect: "Order updated: 1 item(s) added/changed, 0 item(s) removed."
 
-Step C — Revert (ALWAYS required, even if editing failed):
-Prompt: "Resubmit order <order_id>"
-Tool:   ah_revert_order  order_id=<id>
-Expect: "Order <id> has been resubmitted. Your delivery is back on schedule."
+Step C — Keep or discard:
+Keep:    confirm the order in the AH app; ah_get_order_details then shows the change
+Discard: Prompt "Discard my edits to order <order_id>"
+         Tool   ah_revert_order  order_id=<id>
+         Expect "Order <id> restored to its previously submitted state; changes made since reopening were discarded."
 ```
 
 ---
@@ -458,6 +444,23 @@ Expect: errResult "list_id is required"
 
 ---
 
+## 12. MCP Events
+
+### 12.1 Claude Code
+```
+Start:  CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude   (server added over stdio or HTTP, not as a claude.ai connector)
+Prompt: "Which MCP events can you subscribe to? Subscribe to product.bonus_started for product <id>"
+Expect: The four events from the README, then a permission prompt for the subscription
+```
+
+### 12.2 Any HTTP client
+```
+Request: POST /mcp  {"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"bonus.week_published","cursor":null}}
+Expect:  events: [], a cursor and nextPollMs. Polling again with that cursor returns what happened since.
+```
+
+---
+
 ## Coverage summary
 
 > Tested: **Claude Desktop, stdio mode only.**
@@ -469,10 +472,8 @@ Expect: errResult "list_id is required"
 | Products | ah_search_products, ah_search_products_filtered, ah_get_product, ah_get_bonus_offers, ah_get_spotlight_bonus_products, ah_get_bonus_box, ah_get_bonus_group_products | ✅ |
 | Stores | ah_search_stores, ah_get_last_chance_items | ✅ |
 | Shopping list | ah_get_shopping_list, ah_add_to_shopping_list, ah_add_free_text_to_shopping_list, ah_remove_from_shopping_list, ah_clear_shopping_list, ah_shopping_list_to_order, ah_get_favorite_lists, ah_get_shopping_list_items, ah_add_to_favorite_list, ah_remove_from_favorite_list | ✅ |
-| Shopping list | ah_check_shopping_list_item | ⚠️ broken (listItemId=0) |
 | Cart | ah_get_cart, ah_get_cart_summary, ah_update_cart_item, ah_remove_from_cart, ah_clear_cart | ✅ |
 | Order history | ah_get_fulfillments, ah_get_order_history, ah_get_past_orders, ah_get_order_details, ah_get_frequent_items | ✅ |
 | Order editing | ah_reopen_order, ah_update_order_items, ah_revert_order | ⚠️ unconfirmed |
 | Receipts | ah_get_receipts, ah_get_receipt_details | ✅ |
 
-**Total: 32 tools**
