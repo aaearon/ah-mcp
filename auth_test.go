@@ -3,14 +3,9 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
-	"context"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -73,64 +68,5 @@ func TestNewInstallationID(t *testing.T) {
 	}
 	if id == newInstallationID() {
 		t.Error("ids repeat")
-	}
-}
-
-// TestOAuthFlow walks a browser through a fake AH login that, like the real one,
-// hands out the code once in page data and then only in requests for ingelogd.
-func TestOAuthFlow(t *testing.T) {
-	ah := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/secure/oauth/authorize":
-			if r.Header.Get("x-fraud-detection-installation-id") == "" {
-				t.Error("authorize request has no installation id")
-			}
-		case "/login/ingelogd":
-			w.Header().Set("Content-Type", "text/x-component")
-			_, _ = io.WriteString(w, `NEXT_REDIRECT;replace;appie://login-exit?code=c0de;307;`)
-		case "/mobile-auth/v1/auth/token":
-			body, _ := io.ReadAll(r.Body)
-			if !strings.Contains(string(body), "c0de") {
-				t.Errorf("exchanged %s", body)
-			}
-			_, _ = io.WriteString(w, `{"access_token":"a","refresh_token":"r","expires_in":60}`)
-		}
-	}))
-	defer ah.Close()
-	oldAPI, oldLogin := ahAPIBase, ahLoginBase
-	ahAPIBase, ahLoginBase = ah.URL, ah.URL
-	defer func() { ahAPIBase, ahLoginBase = oldAPI, oldLogin }()
-
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
-	host := fmt.Sprintf("http://127.0.0.1:%d", port)
-	tokens := filepath.Join(t.TempDir(), "tokens.json")
-	loginURL, done, err := StartOAuthFlow(context.Background(), host, port, tokens)
-	if err != nil {
-		t.Fatal(err)
-	}
-	get := func(url string) string {
-		resp, err := http.Get(url)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		return string(body)
-	}
-	get(loginURL)
-	get(host + "/login/ingelogd")
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if !IsAuthenticated(tokens) {
-		t.Error("tokens were not saved")
-	}
-	if page := get(host + "/login/ingelogd"); !strings.Contains(page, "Login successful") {
-		t.Errorf("browser ends on %q", page)
 	}
 }

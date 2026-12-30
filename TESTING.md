@@ -15,7 +15,7 @@ Each scenario shows the prompt to use and what a passing result looks like.
 ```
 Prompt: "Log in to Albert Heijn"
 Tool:   ah_login (call 1)
-Expect: A URL starting with http://localhost:9876/login?...
+Expect: A URL starting with http://localhost:9876/start/...
 Action: Open the URL in your browser and complete the AH login.
 ```
 
@@ -24,6 +24,13 @@ Action: Open the URL in your browser and complete the AH login.
 Prompt: "Check if I'm logged in to AH"
 Tool:   ah_login (call 2)
 Expect: "Login successful! Connected as <First> <Last>."
+```
+
+### 1.2b Connect with OAuth (AH_ALLOWED_EMAIL set)
+```
+Action: Add https://<server>/mcp as a custom connector without a token, choose Connect, log in to AH.
+Expect: The client reports the connector as connected; ah_get_member_profile works without ah_login.
+Check:  Logging in with another AH account ends on "This server belongs to another Albert Heijn account."
 ```
 
 ### 1.3 Already logged in

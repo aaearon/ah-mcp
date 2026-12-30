@@ -91,7 +91,8 @@ Requires Go 1.27.5+ (an older Go toolchain downloads it automatically).
 | `AH_MCP_BASE_URL` | `http://localhost:3000` | Public base URL advertised to MCP clients. **Must be set for remote deployments** — otherwise clients receive a `localhost` URL they cannot reach. Example: `https://myserver.example.com` |
 | `AH_TOKENS_PATH` | `~/.config/ah-mcp/tokens.json` | Override the XDG token storage path. Directory is created automatically (mode `0700`). File is written with mode `0600`. |
 | `AH_REMOTE` | `false` | Set to `true` to enable remote mode (same as `--remote` flag). Disables automatic browser opening on login. |
-| `AH_MCP_TOKEN` | *(unset)* | Secret token required to access the HTTP server (`sse` and `streamable-http`), and to offer [events](#events) by webhook. When set, all requests must supply it via `Authorization: Bearer <token>` header or `?token=<token>` query parameter. Strongly recommended for public deployments. |
+| `AH_MCP_TOKEN` | *(unset)* | Secret token required to access the HTTP server (`sse` and `streamable-http`), and to offer [events](#events) by webhook. When set, all requests must supply it via `Authorization: Bearer <token>` header or `?token=<token>` query parameter. Strongly recommended for public deployments, unless you use `AH_ALLOWED_EMAIL`. |
+| `AH_ALLOWED_EMAIL` | *(unset)* | E-mail address of your AH account. Turns on [Connect with OAuth](#connect-with-oauth) for `streamable-http`, and refuses logins of any other AH account. |
 
 Copy `.env.example` to `.env` and uncomment lines you want to change.
 
@@ -136,7 +137,28 @@ No configuration needed for local use.
 
 ## Client setup guides
 
-### Claude.ai (web) / Claude Desktop — Streamable HTTP (recommended for remote)
+### Connect with OAuth
+
+With `AH_ALLOWED_EMAIL` set, clients show their own **Connect** button and you log in to Albert Heijn right there; there is no token to copy and no need for `ah_login`.
+
+1. Start the server with a public `https` address for both the server and the login page:
+   ```env
+   AH_ALLOWED_EMAIL=you@example.com
+   AH_MCP_BASE_URL=https://ah-mcp.example.com
+   AH_CALLBACK_HOST=https://ah-login.example.com
+   ```
+   ```bash
+   ./ah-mcp --transport streamable-http --remote
+   ```
+   Your reverse proxy must send the first host to `AH_MCP_PORT` and the second to `AH_CALLBACK_PORT`.
+2. Add `https://ah-mcp.example.com/mcp` as a custom connector, without a token, and choose Connect.
+3. Log in with your password (passkeys are tied to AH's own domain).
+
+How it works: AH only sends login codes to its own app, so it cannot be the login server for Claude. This server is the OAuth server instead, and passes AH's login page through to catch the code. Your password goes through your server but is not stored or logged. The login page answers only the browser that started the login, and only while it is in progress.
+
+Allowed clients: Claude, ChatGPT, Grok, and programs on the computer you log in from, such as Claude Code. Others need a line in `callbacks` in `oauth/oauth.go`. Connections are kept in `oauth.json` next to `tokens.json`, and end after 90 days without use. If the AH login ends, the client asks you to connect again. All clients share one AH account; the server is not multi-user.
+
+### Claude.ai (web) / Claude Desktop — Streamable HTTP with a fixed token
 
 Streamable HTTP uses regular HTTP requests instead of a persistent SSE connection — more stable through proxies and cloud infrastructure.
 
@@ -145,7 +167,7 @@ Streamable HTTP uses regular HTTP requests instead of a persistent SSE connectio
    ./ah-mcp --transport streamable-http --remote
    ```
 2. Open Claude → Settings → Connections → Add custom MCP server.
-3. Paste the URL: `https://your-server/mcp?token=your-secret-token`
+3. Paste the URL `https://your-server/mcp` and add a request header `Authorization` with the value `Bearer your-secret-token`. (`?token=your-secret-token` in the URL also works, but URLs end up in logs.)
 
 ### Claude.ai (web) — SSE (legacy)
 
@@ -315,7 +337,7 @@ The server implements the [MCP Events extension](https://modelcontextprotocol.io
 |---|---|---|
 | Poll (`events/poll`) | `stdio`, `streamable-http` | |
 | Push (`events/stream`) | `stdio`, `streamable-http` | |
-| Webhook (`events/subscribe`) | `streamable-http` with `AH_MCP_TOKEN` | Public `https` callbacks only. Subscriptions last at most an hour unless refreshed, and are kept in memory. |
+| Webhook (`events/subscribe`) | `streamable-http` with `AH_MCP_TOKEN` or `AH_ALLOWED_EMAIL` | Public `https` callbacks only. Subscriptions last at most an hour unless refreshed, and are kept in memory. |
 
 - You must be logged in, as for the tools.
 - AH has no event feed: the server compares AH's current state with the state in the client's cursor. If something changes twice between two checks, you get one event.
@@ -325,13 +347,13 @@ The server implements the [MCP Events extension](https://modelcontextprotocol.io
 ## Troubleshooting
 
 **403 "unexpected Host header"**
-Without `AH_MCP_TOKEN`, `streamable-http` accepts requests over loopback only for `localhost` and the host in `AH_MCP_BASE_URL`, to keep websites from reaching it through your browser. If a reverse proxy runs on the same machine, set `AH_MCP_BASE_URL` to the public URL, or set a token.
+Without `AH_MCP_TOKEN` or `AH_ALLOWED_EMAIL`, `streamable-http` accepts requests over loopback only for `localhost` and the host in `AH_MCP_BASE_URL`, to keep websites from reaching it through your browser. If a reverse proxy runs on the same machine, set `AH_MCP_BASE_URL` to the public URL, or set a token.
 
 **Port conflict on 9876 or 3000**
 Change via `AH_CALLBACK_PORT` or `AH_MCP_PORT` in your `.env`.
 
-**Login timeout after 5 minutes**
-The OAuth flow timed out. Call `ah_login` again and complete the browser flow faster.
+**Login timeout after 10 minutes**
+The login timed out. Call `ah_login` again and complete the browser flow faster.
 
 **Token issues / expired session**
 Call `ah_logout` then `ah_login`. Or delete `tokens.json` manually:
@@ -349,4 +371,4 @@ Run `ah_login` first. In local mode the browser opens automatically; in remote m
 
 **ah-mcp** is built on top of [**appie-go**](https://github.com/gwillem/appie-go) — a Go client library for the Albert Heijn mobile API by [@gwillem](https://github.com/gwillem). It provides the authenticated HTTP client, all API call implementations (product search, bonus offers, orders, shopping lists, member profile, bargain items), and the OAuth token format. This project uses it as a library dependency without modification.
 
-The OAuth reverse-proxy login flow in `auth.go` is inspired by the approach in appie-go's `login.go`, adapted to return a URL string rather than open a browser — making it safe for server-side MCP use.
+The reverse-proxy login flow in `relay.go` is inspired by the approach in appie-go's `login.go`, adapted to return a URL string rather than open a browser — making it safe for server-side MCP use.

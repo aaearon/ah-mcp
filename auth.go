@@ -6,11 +6,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,22 +28,10 @@ var (
 )
 
 const (
-	loginDonePath  = "/login-done"
-	loginDoneGrace = 15 * time.Second
-
 	ahClientID       = "appie-ios"
 	ahClientVersion  = "9.28"
 	ahUserAgent      = "Appie/9.28 (iPhone17,3; iPhone; CPU OS 26_1 like Mac OS X)"
-	oauthTimeout     = 5 * time.Minute
 	tokenRefreshBuf  = 60 * time.Second
-
-	loginSuccessHTML = `<!DOCTYPE html>
-<html><head><title>Login Successful</title></head>
-<body style="font-family:system-ui;max-width:500px;margin:80px auto;text-align:center">
-<h1>Login successful!</h1>
-<p>You can close this tab and return to your AI assistant.</p>
-<script>setTimeout(function(){window.close()},1000)</script>
-</body></html>`
 )
 
 // tokenFile is the on-disk format — matches appie-go's internal config type
@@ -64,13 +51,12 @@ type tokenResponse struct {
 	ExpiresIn    int    `json:"expires_in"`
 }
 
-// oauthState guards the in-progress OAuth flow so concurrent tool calls are safe.
-var oauthState struct {
-	sync.Mutex
-	active   bool
-	loginURL string
-	done     chan error
-}
+// refreshMu serialises token refreshes: AH may accept a refresh token only once.
+var refreshMu sync.Mutex
+
+// rejectedRefreshToken is the last refresh token that AH refused. It counts as
+// logged out. The token stays on disk, in case AH was wrong.
+var rejectedRefreshToken atomic.Pointer[string]
 
 // TokensPath returns the path for storing OAuth tokens.
 // Override with AH_TOKENS_PATH env var; otherwise uses XDG-compliant location.
@@ -122,18 +108,22 @@ func SaveTokens(path string, tf *tokenFile) error {
 	return nil
 }
 
-// IsAuthenticated returns true if a non-empty refresh token is stored on disk.
+// IsAuthenticated returns true if a refresh token is stored on disk that AH has not
+// refused.
 func IsAuthenticated(path string) bool {
 	tf, err := LoadTokens(path)
 	if err != nil || tf == nil {
 		return false
 	}
-	return tf.RefreshToken != ""
+	rejected := rejectedRefreshToken.Load()
+	return tf.RefreshToken != "" && (rejected == nil || *rejected != tf.RefreshToken)
 }
 
 // RefreshIfNeeded refreshes the access token if it expires within tokenRefreshBuf.
 // Saves updated tokens on success.
 func RefreshIfNeeded(ctx context.Context, path string) error {
+	refreshMu.Lock()
+	defer refreshMu.Unlock()
 	tf, err := LoadTokens(path)
 	if err != nil {
 		return fmt.Errorf("load tokens for refresh: %w", err)
@@ -152,6 +142,10 @@ func RefreshIfNeeded(ctx context.Context, path string) error {
 	}
 	var tok tokenResponse
 	if err := doAHPost(ctx, "/mobile-auth/v1/auth/token/refresh", reqBody, &tok); err != nil {
+		var statusErr *ahStatusError
+		if errors.As(err, &statusErr) && statusErr.status == http.StatusUnauthorized {
+			rejectedRefreshToken.Store(&tf.RefreshToken)
+		}
 		return fmt.Errorf("refresh token: %w", err)
 	}
 
@@ -160,162 +154,22 @@ func RefreshIfNeeded(ctx context.Context, path string) error {
 	if tok.ExpiresIn > 0 {
 		tf.ExpiresAt = time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second)
 	}
-	return SaveTokens(path, tf)
+	if err := SaveTokens(path, tf); err != nil {
+		return err
+	}
+	_, err = ReloadClient() // the client in use still has the old token
+	return err
 }
 
-// StartOAuthFlow starts a temporary reverse-proxy HTTP server on callbackPort,
-// rewrites AH's appie:// redirect to the local /callback handler, exchanges
-// the auth code for tokens, saves them, and returns:
-//   - loginURL: the URL the user must open in their browser
-//   - done: a channel that receives nil on success or an error on failure/timeout
-//   - err: non-nil only if the server could not start
-//
-// The proxy approach is necessary because the AH OAuth server only accepts
-// redirect_uri=appie://login-exit (a custom iOS URL scheme). The proxy
-// intercepts this redirect and converts it to an HTTP callback we can receive.
-func StartOAuthFlow(ctx context.Context, callbackHost string, callbackPort int, tokensPath string) (loginURL string, done <-chan error, err error) {
-	addr := fmt.Sprintf("0.0.0.0:%d", callbackPort)
-	listener, listenErr := net.Listen("tcp", addr)
-	if listenErr != nil {
-		return "", nil, fmt.Errorf("start OAuth server on port %d: %w", callbackPort, listenErr)
-	}
-
-	target, _ := url.Parse(ahLoginBase)
-	codeCh := make(chan string, 1)
-	doneCh := make(chan error, 1)
-
-	installationID := newInstallationID()
-	doneURL := callbackHost + loginDonePath
-	var codeTaken atomic.Bool
-	pageServed := make(chan struct{})
-	var pageServedOnce sync.Once
-	serveSuccessPage := func(w http.ResponseWriter) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, loginSuccessHTML)
-		pageServedOnce.Do(func() { close(pageServed) })
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc(loginDonePath, func(w http.ResponseWriter, r *http.Request) { serveSuccessPage(w) })
-	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
-		code := r.URL.Query().Get("code")
-		if code == "" {
-			http.Error(w, "missing code", http.StatusBadRequest)
-			return
-		}
-		fmt.Fprintf(os.Stderr, "[ah-mcp] OAuth callback received (code len=%d)\n", len(code))
-		select {
-		case codeCh <- code:
-		default:
-		}
-		serveSuccessPage(w)
-	})
-
-	proxy := &httputil.ReverseProxy{
-		Director: func(req *http.Request) {
-			req.URL.Scheme = target.Scheme
-			req.URL.Host = target.Host
-			req.Host = target.Host
-			req.Header.Del("Accept-Encoding")
-			// AH only issues the app's authorization code to a request that carries
-			// the app's installation id. Without it the login ends on the "already
-			// logged in" page.
-			if req.URL.Path == "/secure/oauth/authorize" {
-				req.Header.Set("x-fraud-detection-installation-id", installationID)
-			}
-			// Rewrite Origin and Referer so AH's API doesn't reject the request
-			// because it sees our proxy hostname instead of login.ah.nl.
-			if origin := req.Header.Get("Origin"); origin != "" {
-				req.Header.Set("Origin", target.Scheme+"://"+target.Host)
-			}
-			if referer := req.Header.Get("Referer"); referer != "" {
-				req.Header.Set("Referer", strings.Replace(referer, callbackHost, target.Scheme+"://"+target.Host, 1))
-			}
-		},
-		ModifyResponse: func(resp *http.Response) error {
-			// The login page delivers the appie:// redirect in a data response that
-			// it does not follow itself. So take the code from there, and send the
-			// page to our success page when it asks for "ingelogd" again.
-			if !codeTaken.Load() {
-				code, err := sniffAuthCode(resp)
-				if err != nil {
-					return err
-				}
-				if code != "" {
-					fmt.Fprintf(os.Stderr, "[ah-mcp] OAuth code found in response of %s (code len=%d)\n", resp.Request.URL.Path, len(code))
-					select {
-					case codeCh <- code:
-					default:
-					}
-					codeTaken.Store(true)
-				}
-			} else if resp.Request.URL.Path == "/login/ingelogd" {
-				setBody(resp, nil)
-				resp.StatusCode, resp.Status = http.StatusFound, "302 Found"
-				resp.Header = http.Header{"Location": {doneURL}}
-				return nil
-			}
-			if codeTaken.Load() && strings.HasSuffix(resp.Request.URL.Path, "/ingelogd.json") {
-				body, err := json.Marshal(map[string]any{"pageProps": map[string]any{
-					"__N_REDIRECT": doneURL, "__N_REDIRECT_STATUS": http.StatusFound,
-				}})
-				if err != nil {
-					return err
-				}
-				setBody(resp, body)
-				return nil
-			}
-			return rewriteOAuthResponse(resp, callbackHost, target.Host)
-		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
-			fmt.Fprintf(os.Stderr, "[ah-mcp] proxy error %s %s: %v\n", r.Method, r.URL.Path, proxyErr)
-			http.Error(w, "proxy error", http.StatusBadGateway)
-		},
-	}
-	mux.Handle("/", proxy)
-
-	srv := &http.Server{Handler: mux}
-	go func() { _ = srv.Serve(listener) }()
-
-	// Build the login URL that the user must open (via our local proxy).
-	loginURL = fmt.Sprintf(
-		"%s/secure/oauth/authorize?client_id=%s&response_type=code&redirect_uri=appie://login-exit",
-		callbackHost, ahClientID,
-	)
-
-	// Wait for the code, exchange it, save tokens — all in background.
-	go func() {
-		defer func() {
-			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = srv.Shutdown(shutCtx)
-		}()
-
-		select {
-		case code := <-codeCh:
-			doneCh <- exchangeCodeAndSave(context.Background(), code, tokensPath)
-			// The code can arrive before the browser reaches the success page.
-			select {
-			case <-pageServed:
-			case <-time.After(loginDoneGrace):
-			}
-		case <-time.After(oauthTimeout):
-			doneCh <- fmt.Errorf("OAuth flow timed out after 5 minutes")
-		}
-	}()
-
-	return loginURL, doneCh, nil
-}
-
-// exchangeCodeAndSave exchanges an auth code for tokens and saves them.
-func exchangeCodeAndSave(ctx context.Context, code, tokensPath string) error {
+// exchangeCode exchanges an auth code for tokens.
+func exchangeCode(ctx context.Context, code string) (*tokenFile, error) {
 	reqBody := map[string]string{
 		"clientId": ahClientID,
 		"code":     code,
 	}
 	var tok tokenResponse
 	if err := doAHPost(ctx, "/mobile-auth/v1/auth/token", reqBody, &tok); err != nil {
-		return fmt.Errorf("exchange code: %w", err)
+		return nil, fmt.Errorf("exchange code: %w", err)
 	}
 
 	tf := &tokenFile{
@@ -326,8 +180,16 @@ func exchangeCodeAndSave(ctx context.Context, code, tokensPath string) error {
 	if tok.ExpiresIn > 0 {
 		tf.ExpiresAt = time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second)
 	}
-	return SaveTokens(tokensPath, tf)
+	return tf, nil
 }
+
+// ahStatusError is an error response of the AH API.
+type ahStatusError struct {
+	status int
+	body   string
+}
+
+func (e *ahStatusError) Error() string { return fmt.Sprintf("AH API error %d: %s", e.status, e.body) }
 
 // doAHPost posts JSON to an AH API path and decodes the response into result.
 func doAHPost(ctx context.Context, path string, body, result any) error {
@@ -357,7 +219,7 @@ func doAHPost(ctx context.Context, path string, body, result any) error {
 		return fmt.Errorf("read response: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("AH API error %d: %s", resp.StatusCode, string(respBody))
+		return &ahStatusError{resp.StatusCode, string(respBody)}
 	}
 	if result != nil {
 		if err := json.Unmarshal(respBody, result); err != nil {

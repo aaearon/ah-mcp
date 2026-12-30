@@ -184,7 +184,7 @@ func (s *Server) call(ctx context.Context, method string, raw json.RawMessage) (
 			return nil, e
 		}
 		if s.webhooks == nil {
-			return nil, &Error{Code: codeForbidden, Message: "webhook delivery needs an HTTP server with AH_MCP_TOKEN set"}
+			return nil, &Error{Code: codeForbidden, Message: "webhook delivery needs an HTTP server with authentication"}
 		}
 		if method == "events/subscribe" {
 			return s.webhooks.subscribe(ctx, p, sub)
