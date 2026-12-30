@@ -41,7 +41,7 @@ func registerGetPreviouslyBought(s *server.MCPServer, deps Deps) {
 		),
 	)
 	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
-		limit := min(max(req.GetInt("limit", 50), 1), 100)
+		limit := limitArg(req, 50, 100)
 		page := max(req.GetInt("page", 1), 1)
 
 		var resp struct {

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -190,28 +189,28 @@ func favoriteListHandler(r recordedRequest) (int, string) {
 		 {"id":"a","productId":11,"quantity":2},{"id":"b","productId":22,"quantity":1}]}]}}`
 	case strings.Contains(r.Path, "/product/search/v2/products"):
 		return 200, `[{"webshopId":11,"title":"Melk"}]`
-	case r.Method == "GET":
-		return 200, `{"id":7,"state":"NEW"}`
 	default:
 		return 200, `{}`
 	}
 }
 
 func TestFavoriteListToOrder(t *testing.T) {
-	s, reqs := fakeAHLists(t, favoriteListHandler)
+	cart := fakeCart{}
+	s, reqs := fakeAHLists(t, cart.over(favoriteListHandler))
 	if text, isErr := callTool(t, s, "ah_favorite_list_to_order", map[string]any{"list_id": "L1"}); isErr {
 		t.Fatal(text)
 	}
-	if !slices.ContainsFunc(*reqs, func(r recordedRequest) bool { return strings.Contains(r.Path, "/order/v1/summaries/active") }) {
-		t.Error("the active order was not read")
+	if len(cart.quantities) != 2 || cart.quantities[11] != 2 || cart.quantities[22] != 1 {
+		t.Errorf("cart holds %v", cart.quantities)
 	}
-	req, items := lastWrite(t, *reqs)
-	quantities := map[int]int{}
-	for _, it := range items {
-		quantities[it.ProductID] = it.Quantity
+	reads := 0
+	for _, r := range *reqs {
+		if strings.Contains(r.Body, "favoriteListV2") {
+			reads++
+		}
 	}
-	if !strings.Contains(req.Path, "/order/") || len(items) != 2 || quantities[11] != 2 {
-		t.Errorf("wrote %s %+v", req.Path, items)
+	if reads != 1 {
+		t.Errorf("the list was read %d times", reads)
 	}
 	if _, isErr := callTool(t, s, "ah_favorite_list_to_order", nil); !isErr {
 		t.Error("want error without list_id")

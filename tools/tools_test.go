@@ -131,16 +131,13 @@ func TestShoppingListRemovalSendsFieldsAHRequires(t *testing.T) {
 }
 
 func TestShoppingListToOrderUsesMainListUncheckedProducts(t *testing.T) {
-	s, reqs := fakeAH(t, shoppingListHandler)
+	cart := fakeCart{}
+	s, _ := fakeAH(t, cart.over(shoppingListHandler))
 	if text, isErr := callTool(t, s, "ah_shopping_list_to_order", nil); isErr {
 		t.Fatal(text)
 	}
-	req, items := lastWrite(t, *reqs)
-	if !strings.Contains(req.Path, "/order/") {
-		t.Errorf("wrote to %s, want the order", req.Path)
-	}
-	if len(items) != 1 || items[0].ProductID != 11 || items[0].Quantity != 2 {
-		t.Errorf("got %+v, want only product 11 x2", items)
+	if len(cart.quantities) != 1 || cart.quantities[11] != 2 {
+		t.Errorf("cart holds %v, want only product 11 x2", cart.quantities)
 	}
 }
 

@@ -548,6 +548,7 @@ func registerShoppingListToOrder(s *server.MCPServer, deps Deps) {
 		mcp.WithDescription(
 			"Add all unchecked product items from the Albert Heijn shopping list to the online order (cart). "+
 				"Free-text items and already-checked items are skipped. "+
+				"For products already in the cart, the list quantity replaces the cart quantity. "+
 				"Use ah_get_cart to review the result.",
 		),
 	)
@@ -565,13 +566,6 @@ func registerShoppingListToOrder(s *server.MCPServer, deps Deps) {
 		if len(orderItems) == 0 {
 			return errResult("no unchecked products on the shopping list"), nil
 		}
-		// GetOrder must be called first to cache the active order ID for the header.
-		if _, err := c.GetOrder(ctx); err != nil {
-			return errResult(fmt.Sprintf("Failed to get active order: %v", err)), nil
-		}
-		if err := c.AddToOrder(ctx, orderItems); err != nil {
-			return errResult(fmt.Sprintf("Failed to move shopping list to order: %v", err)), nil
-		}
-		return mcp.NewToolResultText("Shopping list items added to your online order. Use ah_get_cart to review."), nil
+		return setCartResult(ctx, c, orderItems), nil
 	})
 }

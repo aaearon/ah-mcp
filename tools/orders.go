@@ -37,14 +37,11 @@ func registerGetOrders(s *server.MCPServer, deps Deps) {
 			mcp.Description("List past orders instead of upcoming ones (default false)"),
 		),
 		mcp.WithInteger("limit",
-			mcp.Description("Maximum number of orders to return (default 10)"),
+			mcp.Description("Maximum number of orders to return (default 10, max 100)"),
 		),
 	)
 	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
-		limit := req.GetInt("limit", 10)
-		if limit <= 0 {
-			limit = 10
-		}
+		limit := limitArg(req, 10, 100)
 		past := req.GetBool("past", false)
 
 		var fulfillments []appie.Fulfillment
