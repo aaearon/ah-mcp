@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	appie "github.com/gwillem/appie-go"
@@ -785,6 +786,14 @@ func registerFavoriteListToOrder(s *server.MCPServer, deps Deps) {
 		listID := strings.TrimSpace(req.GetString("list_id", ""))
 		if listID == "" {
 			return errResult("list_id is required"), nil
+		}
+
+		items, err := c.GetShoppingListItems(ctx, listID)
+		if err != nil {
+			return errResult(fmt.Sprintf("Failed to read favorite list: %v", err)), nil
+		}
+		if !slices.ContainsFunc(items, func(it appie.ListItem) bool { return it.ProductID > 0 }) {
+			return errResult("no products on this favorite list"), nil
 		}
 
 		// GetOrder must be called first to cache the active order ID for the header.

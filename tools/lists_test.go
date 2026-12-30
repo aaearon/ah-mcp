@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -198,15 +199,28 @@ func TestFavoriteListToOrder(t *testing.T) {
 	if text, isErr := callTool(t, s, "ah_favorite_list_to_order", map[string]any{"list_id": "L1"}); isErr {
 		t.Fatal(text)
 	}
-	if first := (*reqs)[0].Path; !strings.Contains(first, "/order/v1/summaries/active") {
-		t.Errorf("first request %s, want the active order", first)
+	if !slices.ContainsFunc(*reqs, func(r recordedRequest) bool { return strings.Contains(r.Path, "/order/v1/summaries/active") }) {
+		t.Error("the active order was not read")
 	}
 	req, items := lastWrite(t, *reqs)
-	if !strings.Contains(req.Path, "/order/") || len(items) != 2 || items[0].ProductID != 11 || items[0].Quantity != 2 {
+	quantities := map[int]int{}
+	for _, it := range items {
+		quantities[it.ProductID] = it.Quantity
+	}
+	if !strings.Contains(req.Path, "/order/") || len(items) != 2 || quantities[11] != 2 {
 		t.Errorf("wrote %s %+v", req.Path, items)
 	}
 	if _, isErr := callTool(t, s, "ah_favorite_list_to_order", nil); !isErr {
 		t.Error("want error without list_id")
+	}
+}
+
+func TestFavoriteListToOrderNeedsProducts(t *testing.T) {
+	s, reqs := fakeAHLists(t, func(recordedRequest) (int, string) {
+		return 200, `{"data":{"favoriteListV2":[{"id":"L1","items":[]}]}}`
+	})
+	if text, isErr := callTool(t, s, "ah_favorite_list_to_order", map[string]any{"list_id": "L1"}); !isErr || len(*reqs) != 1 {
+		t.Errorf("empty list: got %q after %d requests", text, len(*reqs))
 	}
 }
 
