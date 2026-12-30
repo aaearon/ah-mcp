@@ -115,7 +115,7 @@ func registerSearchProducts(s *server.MCPServer, deps Deps) {
 		if len(queries) == 0 || len(queries) > maxQueries {
 			return errResult(fmt.Sprintf("queries must hold 1 to %d keywords", maxQueries)), nil
 		}
-		limit := min(max(req.GetInt("limit", 10), 1), 30)
+		limit := limitArg(req, 10, 30)
 		bonus := req.GetBool("bonus", false)
 
 		type result struct {

@@ -80,7 +80,8 @@ func TestBonusOffersPreviouslyBoughtIsNotCached(t *testing.T) {
 		section := boughtSectionJSON
 		s, _ := boughtServer(t, &section)
 		// A cached general list must not be used for the member's own list.
-		GlobalCache.Set("bonus_offers:next", []byte(`[{"title":"Cached"}]`), CacheTTLBonusNext)
+		key := BonusCacheKey(map[string]string{"current": "2020-01-01", "next": "2099-01-01"}[week])
+		GlobalCache.Set(key, []byte(`[{"title":"Cached"}]`), CacheTTLBonus)
 		args := map[string]any{"week": week, "previously_bought": true}
 		if got := bonusTitles(t, s, args); slices.Contains(got, "Cached") {
 			t.Errorf("week=%s: read the cache: %v", week, got)
@@ -89,7 +90,7 @@ func TestBonusOffersPreviouslyBoughtIsNotCached(t *testing.T) {
 		if text, isErr := callTool(t, s, "ah_get_bonus_offers", args); isErr || text != "[]" {
 			t.Errorf("week=%s: got %q", week, text)
 		}
-		if cached, _ := GlobalCache.Get("bonus_offers:next"); string(cached) != `[{"title":"Cached"}]` {
+		if cached, _ := GlobalCache.Get(key); string(cached) != `[{"title":"Cached"}]` {
 			t.Errorf("week=%s: cache changed to %s", week, cached)
 		}
 	}

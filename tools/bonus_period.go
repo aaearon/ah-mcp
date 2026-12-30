@@ -76,10 +76,13 @@ func getBonusPeriod(ctx context.Context, c *appie.Client, arg string) (bonusPeri
 	return pickBonusPeriod(periods, arg, dutchDate(time.Now()))
 }
 
-// pickBonusPeriod returns the period that arg means: empty for the current one, "next"
-// for the one after it, or a YYYY-MM-DD date in it.
+// pickBonusPeriod returns the period that arg means: empty or "current" for the current
+// one, "next" for the one after it, or a YYYY-MM-DD date in it.
 func pickBonusPeriod(periods []bonusPeriod, arg, today string) (bonusPeriod, error) {
 	arg = strings.ToLower(strings.TrimSpace(arg))
+	if arg == "current" {
+		arg = ""
+	}
 	date := cmp.Or(arg, today)
 	if arg == "next" {
 		date = today
