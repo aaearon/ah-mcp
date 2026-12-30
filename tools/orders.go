@@ -32,6 +32,10 @@ func RegisterOrderTools(s *server.MCPServer, deps Deps) {
 	registerRevertOrder(s, deps)
 }
 
+// isModifiable reports whether an order can still be changed. AH's own modifiable
+// flag stays true after the cut-off.
+func isModifiable(f appie.Fulfillment) bool { return f.Modifiable && !f.IsAfterCutOff }
+
 // --- ah_get_order_history ---
 
 func registerGetOrderHistory(s *server.MCPServer, deps Deps) {
@@ -89,9 +93,9 @@ func registerGetOrderHistory(s *server.MCPServer, deps Deps) {
 				Date:        date,
 				TimeWindow:  f.Delivery.Slot.TimeDisplay,
 				TotalPrice:  f.TotalPrice,
-				Status:      f.StatusDescription,
+				Status:      f.Status,
 				ShoppingType: f.ShoppingType,
-				Modifiable:  f.Modifiable,
+				Modifiable:  isModifiable(f),
 			})
 		}
 		return jsonResult(results)
@@ -797,8 +801,9 @@ func registerReopenOrder(s *server.MCPServer, deps Deps) {
 		mcp.WithDescription(
 			"Unlock a submitted AH delivery order so its items can be changed. "+
 				"The order becomes the active order again (REOPENED state). "+
-				"IMPORTANT: You MUST call ah_revert_order when done, even if editing fails — "+
-				"otherwise the order stays unlocked and interferes with new orders. "+
+				"Edits only take effect once the user confirms the order in the AH app before "+
+				"its closing time. ah_revert_order does NOT save edits: it discards them and "+
+				"restores the previously submitted order — use it only to abandon an edit. "+
 				"Only works before the order's closing time; returns an error if too late. "+
 				"Get order_id from ah_get_order_history (check modifiable=true first).",
 		),
@@ -828,7 +833,7 @@ func registerReopenOrder(s *server.MCPServer, deps Deps) {
 			return errResult(fmt.Sprintf("Failed to reopen order %d: %v", orderID, err)), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf(
-			"Order %d is now unlocked (REOPENED). Use ah_update_order_items to make changes, then call ah_revert_order when done.",
+			"Order %d is now unlocked (REOPENED). Use ah_update_order_items to make changes, then confirm the order in the AH app to keep them (ah_revert_order discards them).",
 			orderID,
 		)), nil
 	})
@@ -913,7 +918,7 @@ func registerUpdateOrderItems(s *server.MCPServer, deps Deps) {
 			}
 		}
 		return mcp.NewToolResultText(fmt.Sprintf(
-			"Order updated: %d item(s) added/changed, %d item(s) removed. Call ah_revert_order to resubmit.",
+			"Order updated: %d item(s) added/changed, %d item(s) removed. Not final yet: confirm the order in the AH app before its closing time to keep these changes. Calling ah_revert_order would discard them.",
 			added, removed,
 		)), nil
 	})
@@ -923,10 +928,12 @@ func registerUpdateOrderItems(s *server.MCPServer, deps Deps) {
 
 func registerRevertOrder(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_revert_order",
-		mcp.WithTitleAnnotation("Albert Heijn: Resubmit Order"),
+		mcp.WithTitleAnnotation("Albert Heijn: Discard Order Edits"),
 		mcp.WithDescription(
-			"Resubmit a reopened AH delivery order back to its scheduled/submitted state. "+
-				"ALWAYS call this after ah_reopen_order, whether editing succeeded or failed. "+
+			"Cancel editing a reopened AH delivery order: DISCARDS all changes made since "+
+				"ah_reopen_order and restores the previously submitted order (AH orderRevert). "+
+				"It does not save edits — to keep them the user must confirm the order in the AH app. "+
+				"Use it to abandon an edit or recover after a failed edit. "+
 				"Clears the active order state on the client so the shopping cart works normally again.",
 		),
 		mcp.WithString("order_id",
@@ -955,7 +962,7 @@ func registerRevertOrder(s *server.MCPServer, deps Deps) {
 			return errResult(fmt.Sprintf("Failed to revert order %d: %v", orderID, err)), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf(
-			"Order %d has been resubmitted. Your delivery is back on schedule.",
+			"Order %d restored to its previously submitted state; changes made since reopening were discarded.",
 			orderID,
 		)), nil
 	})
@@ -1012,9 +1019,9 @@ func registerGetFulfillments(s *server.MCPServer, deps Deps) {
 				Date:                      date,
 				TimeWindow:                f.Delivery.Slot.TimeDisplay,
 				TotalPrice:                f.TotalPrice,
-				Status:                    f.StatusDescription,
+				Status:                    f.Status,
 				ShoppingType:              f.ShoppingType,
-				Modifiable:                f.Modifiable,
+				Modifiable:                isModifiable(f),
 				DeliveryMethod:            f.Delivery.Method,
 				DeliveryAddressPostalCode: f.Delivery.Address.PostalCode,
 			})

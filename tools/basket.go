@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,13 +18,59 @@ func RegisterBasketTools(s *server.MCPServer, deps Deps) {
 	registerAddToShoppingList(s, deps)
 	registerAddFreeTextToShoppingList(s, deps)
 	registerRemoveFromShoppingList(s, deps)
-	registerCheckShoppingListItem(s, deps)
 	registerClearShoppingList(s, deps)
 	registerShoppingListToOrder(s, deps)
 	registerGetFavoriteLists(s, deps)
 	registerGetShoppingListItems(s, deps)
 	registerAddToFavoriteList(s, deps)
 	registerRemoveFromFavoriteList(s, deps)
+}
+
+// mainListItem is an item of the main shopping list (v2 API).
+type mainListItem struct {
+	Quantity       int    `json:"quantity"`
+	StrikedThrough bool   `json:"strikedthrough"`
+	Type           string `json:"type"`
+	OriginCode     string `json:"originCode"`
+	Description    string `json:"description"`
+	ProductDetails struct {
+		Product struct {
+			WebshopID int    `json:"webshopId"`
+			Title     string `json:"title"`
+		} `json:"product"`
+	} `json:"productDetails"`
+}
+
+// removalItem is the PATCH form of a main list item; quantity 0 deletes it.
+type removalItem struct {
+	ProductID     int    `json:"productId,omitempty"`
+	Description   string `json:"description"`
+	Quantity      int    `json:"quantity"`
+	Type          string `json:"type"`
+	OriginCode    string `json:"originCode"`
+	StrikeThrough bool   `json:"strikeThrough"`
+}
+
+// removal returns the PATCH item that deletes it. AH answers 400 to an empty type
+// or originCode, yet omits both when the list is read, so default them to the
+// values that appie-go's AddToShoppingList writes.
+func (it mainListItem) removal() removalItem {
+	return removalItem{
+		ProductID:   it.ProductDetails.Product.WebshopID,
+		Description: cmp.Or(it.Description, it.ProductDetails.Product.Title),
+		Type:        cmp.Or(it.Type, "SHOPPABLE"),
+		OriginCode:  cmp.Or(it.OriginCode, "PRD"),
+	}
+}
+
+func getMainShoppingList(ctx context.Context, c *appie.Client) ([]mainListItem, error) {
+	var resp struct {
+		Items []mainListItem `json:"items"`
+	}
+	if err := c.DoRequest(ctx, "GET", "/mobile-services/shoppinglist/v2/items", nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Items, nil
 }
 
 // --- ah_get_shopping_list ---
@@ -326,26 +373,8 @@ func registerRemoveFromShoppingList(s *server.MCPServer, deps Deps) {
 			return errResult("provide at least one product_id or name to remove"), nil
 		}
 
-		// First fetch the current list so we can identify item positions.
-		type v2RawItem struct {
-			ListItemID int    `json:"listItemId"`
-			Position   int    `json:"position"`
-			OriginCode string `json:"originCode"`
-			Quantity   int    `json:"quantity"`
-			Type       string `json:"type"`
-			Description string `json:"description"`
-			ProductDetails struct {
-				Product struct {
-					WebshopID int    `json:"webshopId"`
-					Title     string `json:"title"`
-				} `json:"product"`
-			} `json:"productDetails"`
-		}
-		type v2ListResp struct {
-			Items []v2RawItem `json:"items"`
-		}
-		var currentList v2ListResp
-		if err := c.DoRequest(ctx, "GET", "/mobile-services/shoppinglist/v2/items", nil, &currentList); err != nil {
+		items, err := getMainShoppingList(ctx, c)
+		if err != nil {
 			return errResult(fmt.Sprintf("Failed to read shopping list: %v", err)), nil
 		}
 
@@ -359,54 +388,10 @@ func registerRemoveFromShoppingList(s *server.MCPServer, deps Deps) {
 			removeByName[strings.ToLower(n)] = true
 		}
 
-		// Filter — keep items NOT in the remove sets.
-		type keepItem struct {
-			ProductID   int    `json:"productId,omitempty"`
-			Description string `json:"description,omitempty"`
-			Quantity    int    `json:"quantity"`
-			Type        string `json:"type"`
-			OriginCode  string `json:"originCode"`
-		}
-		var keepItems []keepItem
-		for _, it := range currentList.Items {
-			pid := it.ProductDetails.Product.WebshopID
-			desc := strings.ToLower(it.Description)
-			if removeByProductID[pid] || removeByName[desc] {
-				continue // drop this item
-			}
-			keepItems = append(keepItems, keepItem{
-				ProductID:   pid,
-				Description: it.Description,
-				Quantity:    it.Quantity,
-				Type:        it.Type,
-				OriginCode:  it.OriginCode,
-			})
-		}
-
-		// Build the removal PATCH payload — quantity 0 signals deletion on the v2 API.
-		type removeItem struct {
-			ProductID   int    `json:"productId,omitempty"`
-			Description string `json:"description,omitempty"`
-			Quantity    int    `json:"quantity"`
-			Type        string `json:"type"`
-			OriginCode  string `json:"originCode"`
-		}
-		var removeItems []removeItem
-		for _, it := range currentList.Items {
-			pid := it.ProductDetails.Product.WebshopID
-			desc := strings.ToLower(it.Description)
-			if removeByProductID[pid] || removeByName[desc] {
-				oc := it.OriginCode
-				if oc == "" {
-					oc = "PRD"
-				}
-				removeItems = append(removeItems, removeItem{
-					ProductID:   pid,
-					Description: it.Description,
-					Quantity:    0,
-					Type:        it.Type,
-					OriginCode:  oc,
-				})
+		var removeItems []removalItem
+		for _, it := range items {
+			if removeByProductID[it.ProductDetails.Product.WebshopID] || removeByName[strings.ToLower(it.Description)] {
+				removeItems = append(removeItems, it.removal())
 			}
 		}
 		if len(removeItems) == 0 {
@@ -423,54 +408,6 @@ func registerRemoveFromShoppingList(s *server.MCPServer, deps Deps) {
 		}
 		removed = append(removed, names...)
 		return mcp.NewToolResultText(fmt.Sprintf("Removed from shopping list: %s", strings.Join(removed, ", "))), nil
-	})
-}
-
-// --- ah_check_shopping_list_item ---
-
-func registerCheckShoppingListItem(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_check_shopping_list_item",
-		mcp.WithTitleAnnotation("Albert Heijn: Check Shopping List Item"),
-		mcp.WithDescription(
-			"Mark a shopping list item as checked (picked up) or uncheck it. "+
-				"NOTE: The AH v2 Boodschappenlijst does not expose per-item IDs (listItemId is always 0), "+
-				"so this tool only works for items in 'Mijn Lijstjes' (favorite lists) that have real string item IDs. "+
-				"Checking items in the main shopping list must be done in the AH app directly.",
-		),
-		mcp.WithString("item_id",
-			mcp.Required(),
-			mcp.Description("Item ID (string) from a favorite list — NOT from ah_get_shopping_list (those have no usable IDs)"),
-		),
-		mcp.WithString("checked",
-			mcp.Description("'true' to check the item (default), 'false' to uncheck"),
-		),
-	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
-		itemID := req.GetString("item_id", "")
-		if itemID == "" {
-			return errResult("item_id is required"), nil
-		}
-		checked := req.GetString("checked", "true") != "false"
-
-		if err := c.CheckShoppingListItem(ctx, itemID, checked); err != nil {
-			return errResult(fmt.Sprintf("Failed to update item %s: %v", itemID, err)), nil
-		}
-		state := "checked"
-		if !checked {
-			state = "unchecked"
-		}
-		return mcp.NewToolResultText(fmt.Sprintf("Item %s marked as %s.", itemID, state)), nil
 	})
 }
 
@@ -504,44 +441,16 @@ func registerClearShoppingList(s *server.MCPServer, deps Deps) {
 		}
 
 		// Read all v2 items, then PATCH each with quantity=0 to remove them.
-		type v2ClearItem struct {
-			ListItemID int    `json:"listItemId"`
-			OriginCode string `json:"originCode"`
-			Quantity   int    `json:"quantity"`
-			Type       string `json:"type"`
-			Description string `json:"description"`
-			ProductDetails struct {
-				Product struct {
-					WebshopID int `json:"webshopId"`
-				} `json:"product"`
-			} `json:"productDetails"`
-		}
-		type v2ClearResp struct {
-			Items []v2ClearItem `json:"items"`
-		}
-		var current v2ClearResp
-		if err := c.DoRequest(ctx, "GET", "/mobile-services/shoppinglist/v2/items", nil, &current); err != nil {
+		items, err := getMainShoppingList(ctx, c)
+		if err != nil {
 			return errResult(fmt.Sprintf("Failed to read shopping list: %v", err)), nil
 		}
-		if len(current.Items) == 0 {
+		if len(items) == 0 {
 			return mcp.NewToolResultText("Shopping list is already empty."), nil
 		}
-		type zeroItem struct {
-			ProductID   int    `json:"productId,omitempty"`
-			Description string `json:"description,omitempty"`
-			Quantity    int    `json:"quantity"`
-			Type        string `json:"type"`
-			OriginCode  string `json:"originCode"`
-		}
-		zeros := make([]zeroItem, 0, len(current.Items))
-		for _, it := range current.Items {
-			zeros = append(zeros, zeroItem{
-				ProductID:   it.ProductDetails.Product.WebshopID,
-				Description: it.Description,
-				Quantity:    0,
-				Type:        it.Type,
-				OriginCode:  it.OriginCode,
-			})
+		zeros := make([]removalItem, 0, len(items))
+		for _, it := range items {
+			zeros = append(zeros, it.removal())
 		}
 		if err := c.DoRequest(ctx, "PATCH", "/mobile-services/shoppinglist/v2/items", map[string]any{"items": zeros}, nil); err != nil {
 			return errResult(fmt.Sprintf("Failed to clear shopping list: %v", err)), nil
@@ -573,7 +482,24 @@ func registerShoppingListToOrder(s *server.MCPServer, deps Deps) {
 			return errResult(fmt.Sprintf("Client error: %v", err)), nil
 		}
 
-		if err := c.ShoppingListToOrder(ctx); err != nil {
+		items, err := getMainShoppingList(ctx, c)
+		if err != nil {
+			return errResult(fmt.Sprintf("Failed to read shopping list: %v", err)), nil
+		}
+		var orderItems []appie.OrderItem
+		for _, it := range items {
+			if pid := it.ProductDetails.Product.WebshopID; pid > 0 && !it.StrikedThrough {
+				orderItems = append(orderItems, appie.OrderItem{ProductID: pid, Quantity: it.Quantity})
+			}
+		}
+		if len(orderItems) == 0 {
+			return errResult("no unchecked products on the shopping list"), nil
+		}
+		// GetOrder must be called first to cache the active order ID for the header.
+		if _, err := c.GetOrder(ctx); err != nil {
+			return errResult(fmt.Sprintf("Failed to get active order: %v", err)), nil
+		}
+		if err := c.AddToOrder(ctx, orderItems); err != nil {
 			return errResult(fmt.Sprintf("Failed to move shopping list to order: %v", err)), nil
 		}
 		return mcp.NewToolResultText("Shopping list items added to your online order. Use ah_get_cart to review."), nil
