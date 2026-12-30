@@ -90,6 +90,7 @@ Requires Go 1.27.5+ (an older Go toolchain downloads it automatically).
 | `AH_MCP_PORT` | `3000` | Port for the MCP HTTP server (`--transport sse` or `--transport streamable-http`). |
 | `AH_MCP_BASE_URL` | `http://localhost:3000` | Public base URL advertised to MCP clients. **Must be set for remote deployments** — otherwise clients receive a `localhost` URL they cannot reach. Example: `https://myserver.example.com` |
 | `AH_TOKENS_PATH` | `~/.config/ah-mcp/tokens.json` | Override the XDG token storage path. Directory is created automatically (mode `0700`). File is written with mode `0600`. |
+| `AH_ACCOUNT_EMAIL` | *(unset)* | Allow only the AH account with this email address to log in. Recommended for every public server: without it, anyone who knows the address can replace your login with theirs. |
 | `AH_REMOTE` | `false` | Set to `true` to enable remote mode (same as `--remote` flag). Disables automatic browser opening on login. |
 | `AH_MCP_TOKEN` | *(unset)* | Secret token required to access the HTTP server (`sse` and `streamable-http`), and to offer [events](#events) by webhook. When set, all requests must supply it via `Authorization: Bearer <token>` header or `?token=<token>` query parameter. Optional on a public `streamable-http` server, where clients can [connect with OAuth](#connect-with-oauth); strongly recommended for a public `sse` server. |
 
@@ -142,7 +143,7 @@ If `AH_MCP_BASE_URL` starts with `https://`, the `streamable-http` server has OA
 
 1. Start the server with its public address, and let your reverse proxy send that host to `AH_MCP_PORT`:
    ```bash
-   AH_MCP_BASE_URL=https://ah-mcp.example.com ./ah-mcp --transport streamable-http --remote
+   AH_MCP_BASE_URL=https://ah-mcp.example.com AH_ACCOUNT_EMAIL=you@example.com ./ah-mcp --transport streamable-http --remote
    ```
 2. Add `https://ah-mcp.example.com/mcp` as a custom connector, without a token, and choose Connect.
 3. Log in with your password (passkeys are tied to AH's own domain).
@@ -151,7 +152,7 @@ How it works: AH only sends login codes to its own app, so it cannot be the logi
 
 Allowed clients: Claude, ChatGPT, Grok, and programs on the computer you log in from, such as Claude Code. Others need a line in `callbacks` in `oauth/oauth.go`. Connections are kept in `oauth.json` next to `tokens.json`, and end after 90 days without use. If the AH login ends, the client asks you to connect again.
 
-The server uses one AH account at a time: the last one that logged in. Anyone who knows the address and has an AH account can connect, which replaces your login. They do not get to see your account, because a connection works only while the account it was made with is logged in; yours works again after you reconnect.
+The server uses one AH account at a time. Set `AH_ACCOUNT_EMAIL` to the email address of your AH account to tie the server to it: any other account is refused at login, and your own login stays. Without it, the last account that logged in counts, so anyone who knows the address can replace your login. They still do not get to see your account, because a connection works only while the account it was made with is logged in.
 
 ### Claude.ai (web) / Claude Desktop — Streamable HTTP with a fixed token
 

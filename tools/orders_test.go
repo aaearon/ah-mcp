@@ -263,7 +263,7 @@ func TestReceiptsStopsAtLimit(t *testing.T) {
 		{map[string]any{"limit": "3"}, 3, 1},
 		{map[string]any{"limit": "0"}, 1, 1},
 		{map[string]any{"limit": "-1"}, 1, 1},
-		{map[string]any{"limit": "150"}, 100, 1},
+		{map[string]any{"limit": "150"}, 150, 2},
 	} {
 		s, reqs := ordersAH(t, handle)
 		text, isErr := callTool(t, s, "ah_get_receipts", tc.args)

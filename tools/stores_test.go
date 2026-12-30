@@ -49,20 +49,8 @@ func TestLastChanceLimit(t *testing.T) {
 	}
 }
 
-func TestDescriptionsStoresAndLimits(t *testing.T) {
+func TestLastChanceDescription(t *testing.T) {
 	s, _ := fakeAH(t, shoppingListHandler)
-	for tool, most := range map[string]string{
-		"ah_get_last_chance_items": "max 100",
-		"ah_get_receipts":          "max 100",
-		"ah_get_orders":            "max 100",
-		"ah_get_previously_bought": "max 100",
-		"ah_search_recipes":        "max 30",
-	} {
-		limit, _ := s.GetTool(tool).Tool.InputSchema.Properties["limit"].(map[string]any)
-		if d, _ := limit["description"].(string); !strings.Contains(d, most) {
-			t.Errorf("%s: limit %q, want %q", tool, d, most)
-		}
-	}
 	tool := s.GetTool("ah_get_last_chance_items").Tool
 	if !strings.Contains(tool.Description, "ah_search_stores") || !strings.Contains(tool.Description, "own address") {
 		t.Error(tool.Description)

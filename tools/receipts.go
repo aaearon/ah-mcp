@@ -28,11 +28,11 @@ func registerGetReceipts(s *server.MCPServer, deps Deps) {
 				"Use ah_get_receipt_details with the id to see individual items.",
 		),
 		mcp.WithInteger("limit",
-			mcp.Description("Maximum number of receipts to return (default 10, max 100)"),
+			mcp.Description("Maximum number of receipts to return (default 10, max 500)"),
 		),
 	)
 	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
-		limit := limitArg(req, 10, 100)
+		limit := limitArg(req, 10, 500)
 
 		type entry struct {
 			ID          string  `json:"id"`
