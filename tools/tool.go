@@ -20,6 +20,24 @@ const Instructions = `Tools for the user's own account at Albert Heijn (AH), a D
 - For what the user usually buys, use ah_get_frequent_items. For which of that is on bonus, use ah_get_bonus_offers with previously_bought=true.
 - These tools cannot place an order, book a delivery slot, or submit a changed order. The user does that in the AH app.`
 
+// Deps is what the tools need from the server.
+type Deps struct {
+	// RemoteMode says that the server cannot open a browser for the user.
+	RemoteMode bool
+	// IsAuthenticated reports whether there is a login that AH has not refused.
+	IsAuthenticated func() bool
+	// RefreshIfNeeded renews the access token if it is about to expire. Call it before
+	// GetClient, whose client does not do so.
+	RefreshIfNeeded func(ctx context.Context) error
+	GetClient       func() (*appie.Client, error)
+	// StartOAuthFlow starts a login. It returns the URL to open and a channel that
+	// receives the outcome.
+	StartOAuthFlow func() (loginURL string, done <-chan error, err error)
+	Logout         func() error
+	ServerVersion  string
+	AppieVersion   string // version of the appie-go library
+}
+
 // Register registers all tools.
 func Register(s *server.MCPServer, deps Deps) {
 	RegisterLoginTool(s, deps)

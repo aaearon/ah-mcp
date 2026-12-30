@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,11 +11,12 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/aaearon/ah-mcp/tools"
 )
 
 const (
@@ -60,11 +62,11 @@ func newLoginRelay(host string, port int, accept func(context.Context, *tokenFil
 }
 
 // begin starts a login. It returns the URL to open in the browser and a channel that
-// receives the outcome. onLogin, if not nil, runs after a successful login and
-// returns the URL to send the browser to.
-func (r *loginRelay) begin(onLogin func() string) (loginURL string, done <-chan error, err error) {
+// receives the outcome. onLogin, if not nil, runs after a successful login with
+// the ID of its account, and returns the URL to send the browser to.
+func (r *loginRelay) begin(onLogin func(account string) string) (loginURL string, done <-chan error, err error) {
 	s := &loginSession{installationID: newInstallationID(), code: make(chan string, 1), finished: make(chan struct{})}
-	key := randomToken()
+	key := rand.Text() + rand.Text()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -92,10 +94,13 @@ func (r *loginRelay) begin(onLogin func() string) (loginURL string, done <-chan 
 				err = r.accept(ctx, tokens)
 			}
 			if s.err = err; err == nil && onLogin != nil {
-				s.next = onLogin()
+				s.next = onLogin(tokens.MemberID)
 			}
 		case <-time.After(loginTimeout):
 			s.err = fmt.Errorf("login timed out after %v", loginTimeout)
+		}
+		if s.err != nil {
+			tools.LogWarn("login", "%v", s.err)
 		}
 		close(s.finished)
 		doneCh <- s.err
@@ -192,6 +197,9 @@ func (s *loginSession) serveDone(w http.ResponseWriter, req *http.Request) {
 	page := struct{ Title, Text, Next string }{"Login successful", "You can close this tab and return to your AI assistant.", s.next}
 	if s.err != nil {
 		page.Title, page.Text = "Login failed", "Something went wrong at Albert Heijn. Close this tab and try again."
+		if errors.Is(s.err, errOtherAccount) {
+			page.Text = "This server is tied to another Albert Heijn account. Log in with that account."
+		}
 		w.WriteHeader(http.StatusForbidden)
 	}
 	_ = loginDonePage.Execute(w, page)
@@ -236,7 +244,7 @@ func (r *loginRelay) proxy(s *loginSession) http.Handler {
 					return err
 				}
 				if code != "" {
-					fmt.Fprintf(os.Stderr, "[ah-mcp] login code found in response of %s\n", resp.Request.URL.Path)
+					tools.LogInfo("login", "code found in response of %s", resp.Request.URL.Path)
 					s.takeCode(code)
 				}
 			} else if resp.Request.URL.Path == "/login/ingelogd" {
@@ -255,10 +263,10 @@ func (r *loginRelay) proxy(s *loginSession) http.Handler {
 				setBody(resp, body)
 				return nil
 			}
-			return rewriteOAuthResponse(resp, r.host, target.Host)
+			return rewriteLoginResponse(resp, r.host, target.Host)
 		},
 		ErrorHandler: func(w http.ResponseWriter, req *http.Request, proxyErr error) {
-			fmt.Fprintf(os.Stderr, "[ah-mcp] proxy error %s %s: %v\n", req.Method, req.URL.Path, proxyErr)
+			tools.LogWarn("login", "proxy error %s %s: %v", req.Method, req.URL.Path, proxyErr)
 			http.Error(w, "proxy error", http.StatusBadGateway)
 		},
 	}
