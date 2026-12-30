@@ -33,7 +33,7 @@ go vet ./... && go test -race ./...   # CI also checks gofmt, go mod tidy and go
 
 - It is undocumented and changes without notice. GraphQL introspection is off, so check a field against the live API before using it; an anonymous token is enough for most queries, and even has its own shopping list.
 - The shopping list `PATCH` sets quantities instead of adding to them, and rejects items without `type` and `originCode`.
-- Bonus periods come from AH's metadata. They do not always start on Monday.
+- Bonus periods come from AH's metadata and shift around holidays: usually shown on Friday (`nextPeriodVisibleFrom`) and valid from Monday. That day has no hour, and the period can be there before its offers, so check for offers.
 - `orderRevert` discards the edits of a reopened order; submitting it again is only possible in the AH app.
 - AH's `modifiable` flag stays true after the cut-off; use `IsAfterCutOff`.
 - Times are UTC in delivery slots. Show Dutch time.

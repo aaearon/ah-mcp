@@ -325,7 +325,8 @@ The server implements the [MCP Events extension](https://modelcontextprotocol.io
 
 | Event | Arguments | Fires when |
 |---|---|---|
-| `bonus.week_published` | – | The offers of a new bonus week are published |
+| `bonus.week_published` | – | The offers and folder of the next bonus week can be seen, usually on Friday |
+| `bonus.week_started` | – | A bonus week begins, usually on Monday |
 | `bonus_box.published` | – | Your Bonus Box of a new week has offers to choose from |
 | `product.bonus_started` | `product_ids` (1–20) | One of the products goes on bonus, or its deal changes |
 | `order.closing_soon` | `hours_before` (default 4) | The deadline for changing an order is near |

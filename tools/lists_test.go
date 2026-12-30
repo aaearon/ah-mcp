@@ -139,7 +139,7 @@ func TestNextWeekBonusCachesOnlyCompleteResults(t *testing.T) {
 
 func TestPickBonusPeriod(t *testing.T) {
 	// The second period starts on a Tuesday, after a holiday.
-	periods := []appie.BonusPeriod{{StartDate: "2026-05-18", EndDate: "2026-05-25"}, {StartDate: "2026-05-26", EndDate: "2026-05-31"}}
+	periods := []bonusPeriod{{StartDate: "2026-05-18", EndDate: "2026-05-25"}, {StartDate: "2026-05-26", EndDate: "2026-05-31"}}
 	for _, tc := range []struct{ arg, today, want string }{
 		{"", "2026-05-25", "2026-05-18"},
 		{"next", "2026-05-25", "2026-05-26"},

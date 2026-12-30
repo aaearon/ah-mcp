@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/url"
 	"strings"
-	"time"
 
 	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -50,13 +49,10 @@ func offerSummary(p appie.Product) offerItem {
 	return it
 }
 
-// Minimal types for the next-week bonus path. The upstream appie-go library
-// hardcodes today's date when fetching bonus sections, so we call the
-// /mobile-services/bonuspage endpoints directly via DoRequest with a future
-// date. The shapes mirror upstream's unexported productResponse /
-// bonusSectionResponse but only carry the fields ah_get_bonus_offers exposes.
+// The types of a bonus section, with the fields that the tools use. Those of appie-go
+// are private, and its functions are for the current week only.
 
-type nextWeekBonusProduct struct {
+type bonusProduct struct {
 	WebshopID        int     `json:"webshopId"`
 	Title            string  `json:"title"`
 	Brand            string  `json:"brand"`
@@ -68,37 +64,24 @@ type nextWeekBonusProduct struct {
 	MainCategory     string  `json:"mainCategory"`
 }
 
-type nextWeekBonusGroup struct {
-	ID                  string                 `json:"id"`
-	SegmentDescription  string                 `json:"segmentDescription"`
-	DiscountDescription string                 `json:"discountDescription"`
-	Category            string                 `json:"category"`
-	ExampleFromPrice    float64                `json:"exampleFromPrice"`
-	ExampleForPrice     float64                `json:"exampleForPrice"`
-	Products            []nextWeekBonusProduct `json:"products"`
+type bonusGroup struct {
+	ID                  string         `json:"id"`
+	SegmentDescription  string         `json:"segmentDescription"`
+	DiscountDescription string         `json:"discountDescription"`
+	Category            string         `json:"category"`
+	ExampleFromPrice    float64        `json:"exampleFromPrice"`
+	ExampleForPrice     float64        `json:"exampleForPrice"`
+	Products            []bonusProduct `json:"products"`
 }
 
-type nextWeekSection struct {
+type bonusSection struct {
 	BonusGroupOrProducts []struct {
-		Product    *nextWeekBonusProduct `json:"product,omitempty"`
-		BonusGroup *nextWeekBonusGroup   `json:"bonusGroup,omitempty"`
+		Product    *bonusProduct `json:"product,omitempty"`
+		BonusGroup *bonusGroup   `json:"bonusGroup,omitempty"`
 	} `json:"bonusGroupOrProducts"`
 }
 
-type nextWeekMetadata struct {
-	Periods []struct {
-		BonusStartDate string `json:"bonusStartDate"`
-		BonusEndDate   string `json:"bonusEndDate"`
-		Tabs           []struct {
-			URLMetadataList []struct {
-				BonusType   string `json:"bonusType"`
-				Description string `json:"description"`
-			} `json:"urlMetadataList"`
-		} `json:"tabs"`
-	} `json:"periods"`
-}
-
-func (p *nextWeekBonusProduct) toAppieProduct() appie.Product {
+func (p *bonusProduct) toAppieProduct() appie.Product {
 	price := p.CurrentPrice
 	if price == 0 {
 		price = p.PriceBeforeBonus
@@ -117,7 +100,7 @@ func (p *nextWeekBonusProduct) toAppieProduct() appie.Product {
 
 // appendSectionProducts appends the offers of a bonus section to products,
 // skipping those already in seen. A group without products is an offer itself.
-func appendSectionProducts(products []appie.Product, seen map[string]bool, sec nextWeekSection) []appie.Product {
+func appendSectionProducts(products []appie.Product, seen map[string]bool, sec bonusSection) []appie.Product {
 	add := func(key string, p appie.Product) {
 		if !seen[key] {
 			seen[key] = true
@@ -162,11 +145,9 @@ func getPreviouslyBoughtBonusProducts(ctx context.Context, c *appie.Client, week
 	if err != nil {
 		return nil, fmt.Errorf("get bonus period: %w", err)
 	}
-	params := url.Values{}
-	params.Set("application", "AHWEBSHOP")
-	params.Set("date", period.StartDate)
+	params := url.Values{"application": {"AHWEBSHOP"}, "date": {period.StartDate}}
 	path := "/mobile-services/bonuspage/v2/section/previously-bought?" + params.Encode()
-	var sec nextWeekSection
+	var sec bonusSection
 	if err := withRetry(ctx, "ah_get_bonus_offers", func() error {
 		return c.DoRequest(ctx, "GET", path, nil, &sec)
 	}); err != nil {
@@ -175,70 +156,33 @@ func getPreviouslyBoughtBonusProducts(ctx context.Context, c *appie.Client, week
 	return appendSectionProducts(nil, map[string]bool{}, sec), nil
 }
 
-// getNextWeekBonusProducts fetches bonus offers for the upcoming bonus period
-// by calling the metadata endpoint to discover next week's NATIONAL categories
-// and then aggregating each section with date={periodStart}. Returns the
-// products and the resolved period start date. A failing category is skipped and
-// reported through partial; it is an error only when every category fails.
-func getNextWeekBonusProducts(ctx context.Context, c *appie.Client) (products []appie.Product, periodStart string, partial bool, err error) {
-	var meta nextWeekMetadata
-	if err := withRetry(ctx, "ah_get_bonus_offers", func() error {
-		return c.DoRequest(ctx, "GET", "/mobile-services/bonuspage/v3/metadata", nil, &meta)
-	}); err != nil {
-		return nil, "", false, fmt.Errorf("get bonus metadata: %w", err)
+// getNextWeekBonusProducts fetches the offers of the next bonus period. partial says
+// that some categories failed; it is an error only if all of them did, or if AH has not
+// filled the period yet.
+func getNextWeekBonusProducts(ctx context.Context, c *appie.Client) (products []appie.Product, period bonusPeriod, partial bool, err error) {
+	period, err = getBonusPeriod(ctx, c, "next")
+	if err != nil {
+		return nil, period, false, err
 	}
-	// AH publishes bonus periods in Europe/Amsterdam — comparing against the
-	// host's local timezone can shift the day boundary on UTC servers and
-	// either pick the wrong period or wrongly report "no upcoming period".
-	loc, locErr := time.LoadLocation("Europe/Amsterdam")
-	if locErr != nil {
-		loc = time.UTC
-	}
-	today := time.Now().In(loc).Format("2006-01-02")
-	periodIdx := -1
-	for i := range meta.Periods {
-		if meta.Periods[i].BonusStartDate > today {
-			periodIdx = i
-			break
-		}
-	}
-	if periodIdx == -1 {
-		return nil, "", false, fmt.Errorf("no upcoming bonus period available (today=%s)", today)
-	}
-	period := meta.Periods[periodIdx]
-
-	seenCat := make(map[string]bool)
 	seen := make(map[string]bool)
 	var errs []error
-	succeeded := 0
-	for _, tab := range period.Tabs {
-		for _, m := range tab.URLMetadataList {
-			if m.BonusType != "NATIONAL" || seenCat[m.Description] {
-				continue
-			}
-			seenCat[m.Description] = true
-			params := url.Values{}
-			params.Set("application", "AHWEBSHOP")
-			params.Set("date", period.BonusStartDate)
-			params.Set("promotionType", "NATIONAL")
-			params.Set("category", m.Description)
-			path := "/mobile-services/bonuspage/v2/section?" + params.Encode()
-			var sec nextWeekSection
-			if err := withRetry(ctx, "ah_get_bonus_offers", func() error {
-				return c.DoRequest(ctx, "GET", path, nil, &sec)
-			}); err != nil {
-				LogWarn("ah_get_bonus_offers", "skipping category %q: %v", m.Description, err)
-				errs = append(errs, fmt.Errorf("get section %q: %w", m.Description, err))
-				continue
-			}
-			succeeded++
-			products = appendSectionProducts(products, seen, sec)
+	categories := period.categories()
+	for _, category := range categories {
+		sec, err := getBonusSection(ctx, c, category, period.StartDate)
+		if err != nil {
+			LogWarn("ah_get_bonus_offers", "skipping category %q: %v", category, err)
+			errs = append(errs, fmt.Errorf("get section %q: %w", category, err))
+			continue
 		}
+		products = appendSectionProducts(products, seen, sec)
 	}
-	if succeeded == 0 && len(errs) > 0 {
-		return nil, "", false, errors.Join(errs...)
+	if len(errs) > 0 && len(errs) == len(categories) {
+		return nil, period, false, errors.Join(errs...)
 	}
-	return products, period.BonusStartDate, len(errs) > 0, nil
+	if len(products) == 0 {
+		return nil, period, false, fmt.Errorf("AH shows the week of %s, but its offers are not there yet; try again later today", period.StartDate)
+	}
+	return products, period, len(errs) > 0, nil
 }
 
 func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
@@ -248,7 +192,7 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 		mcp.WithDescription(
 			"Get Albert Heijn bonus/promotional offers. "+
 				"Use this (not ah_search_products) when the user asks what is on bonus/sale/discount. "+
-				"Defaults to the current week; pass week='next' to preview next week's bonus once AH publishes it (typically a few days before the period starts). "+
+				"Defaults to the current week; pass week='next' for next week's bonus, which AH usually shows from Friday and which usually starts on Monday. "+
 				"For 'what that I usually buy is on bonus', set previously_bought=true: only offers on products the member bought before (AH's 'Eerder gekocht'). "+
 				"Supports optional keyword filter to find e.g. cheese on bonus: set query='kaas'. "+
 				"Group deals (e.g. '2+1 gratis', 'Alle yoghurt 25% korting') have id=0 and a non-empty bonus_segment_id — "+
@@ -312,13 +256,13 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 				}
 			}
 			if products == nil {
-				var periodStart string
+				var period bonusPeriod
 				var partial bool
-				products, periodStart, partial, err = getNextWeekBonusProducts(ctx, c)
+				products, period, partial, err = getNextWeekBonusProducts(ctx, c)
 				if err != nil {
 					return errResult(fmt.Sprintf("Failed to get next week's bonus offers: %v", err)), nil
 				}
-				LogInfo("ah_get_bonus_offers", "fetched next-week bonus period_start=%s products=%d", periodStart, len(products))
+				LogInfo("ah_get_bonus_offers", "fetched next-week bonus period_start=%s products=%d", period.StartDate, len(products))
 				if data, mErr := json.Marshal(products); mErr == nil && !partial {
 					GlobalCache.Set(cacheKey, data, CacheTTLBonusNext)
 				}

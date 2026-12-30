@@ -3,6 +3,7 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,4 +126,45 @@ func TestBonusBoxEvent(t *testing.T) {
 	res = f.check(t, name, `{}`, res.State)
 	wantChanges(t, res, `{"activations_left":5,"end_date":"2027-01-10","offers":3,"start_date":"2027-01-04"}`)
 	wantChanges(t, f.check(t, name, `{}`, res.State))
+}
+
+func TestBonusStarted(t *testing.T) {
+	loc := amsterdam()
+	// After a holiday, the second week starts on a Tuesday.
+	periods := []bonusPeriod{{StartDate: "2026-05-18", EndDate: "2026-05-25"}, {StartDate: "2026-05-26", EndDate: "2026-05-31"}}
+	res := bonusStarted(periods, time.Date(2026, 5, 22, 12, 0, 0, 0, loc), nil)
+	res = bonusStarted(periods, time.Date(2026, 5, 25, 23, 59, 0, 0, loc), res.State)
+	wantChanges(t, res)
+	res = bonusStarted(periods, time.Date(2026, 5, 26, 0, 1, 0, 0, loc), res.State)
+	wantChanges(t, res, `{"end_date":"2026-05-31","start_date":"2026-05-26"}`)
+	wantChanges(t, bonusStarted(periods, time.Date(2026, 5, 27, 0, 0, 0, 0, loc), res.State))
+	wantChanges(t, bonusStarted(nil, time.Date(2026, 5, 27, 0, 0, 0, 0, loc), res.State))
+}
+
+func TestNextBonusCheck(t *testing.T) {
+	periods := []bonusPeriod{{StartDate: "2026-12-28", EndDate: "2027-01-03", NextVisibleFrom: "2027-01-01"}}
+	at := func(day, hour int) time.Time { return time.Date(2026, 12, day, hour, 0, 0, 0, amsterdam()) }
+	for _, tc := range []struct {
+		now  time.Time
+		want time.Duration
+	}{
+		{at(30, 12), 36 * time.Hour}, {at(31, 23), time.Hour}, {at(32, 0), bonusCheckInterval}, {at(32, 15), bonusCheckInterval},
+		{at(40, 0), bonusCheckInterval}, // the periods are out of date
+	} {
+		if got := nextBonusCheck(periods, tc.now); got != tc.want {
+			t.Errorf("%v: got %v, want %v", tc.now, got, tc.want)
+		}
+	}
+}
+
+func TestNextWeekSaysWhenItAppears(t *testing.T) {
+	periods := []bonusPeriod{{StartDate: "2026-12-28", EndDate: "2027-01-03", NextVisibleFrom: "2027-01-01"}}
+	for _, arg := range []string{"next", "2027-01-05"} {
+		if _, err := pickBonusPeriod(periods, arg, "2026-12-30"); err == nil || !strings.Contains(err.Error(), "Friday 1 January 2027") {
+			t.Errorf("%s: got %v", arg, err)
+		}
+	}
+	if _, err := pickBonusPeriod(periods, "2026-01-01", "2026-12-30"); err == nil || strings.Contains(err.Error(), "Friday") {
+		t.Errorf("a week in the past: got %v", err)
+	}
 }

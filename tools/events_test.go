@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +21,7 @@ type eventFixture struct {
 	products, open, closed, receipts, periods string
 	loggedOut                                 bool
 	box                                       map[string]int // offers by start of the period
+	filled                                    []string       // starts of periods with offers
 	types                                     map[string]events.Type
 }
 
@@ -30,6 +32,12 @@ func newEventFixture(t *testing.T) *eventFixture {
 		switch {
 		case strings.Contains(r.URL.Path, "/products"):
 			fmt.Fprintf(w, "[%s]", f.products)
+		case strings.Contains(r.URL.Path, "/bonuspage/v2/section"):
+			offers := ""
+			if slices.Contains(f.filled, r.URL.Query().Get("date")) && r.URL.Query().Get("category") == "Vlees" {
+				offers = `{"product":{"webshopId":1,"title":"Kip"}}`
+			}
+			fmt.Fprintf(w, `{"bonusGroupOrProducts":[%s]}`, offers)
 		case strings.Contains(r.URL.Path, "/metadata"):
 			fmt.Fprintf(w, `{"periods":[%s]}`, f.periods)
 		case strings.Contains(string(body), "posReceiptsPage"):
@@ -85,16 +93,25 @@ func wantChanges(t *testing.T, res events.Result, want ...string) {
 	}
 }
 
+func bonusWeek(start, end string) string {
+	return fmt.Sprintf(`{"bonusStartDate":%q,"bonusEndDate":%q,"bonusFolderUrl":"https://folder.example/%s",
+	 "tabs":[{"urlMetadataList":[{"bonusType":"NATIONAL","description":"Zuivel"},{"bonusType":"NATIONAL","description":"Vlees"}]}]}`, start, end, start)
+}
+
 func TestBonusWeekEvent(t *testing.T) {
 	f := newEventFixture(t)
 	const name = "bonus.week_published"
-	f.periods = `{"bonusStartDate":"2026-12-28","bonusEndDate":"2027-01-03"}`
+	this, next := bonusWeek("2026-12-28", "2027-01-03"), bonusWeek("2027-01-04", "2027-01-10")
+	f.periods, f.filled = this, []string{"2026-12-28"}
 	res := f.check(t, name, `{}`, nil)
 	wantChanges(t, res)
-	f.periods += `,{"bonusStartDate":"2027-01-04","bonusEndDate":"2027-01-10"}`
+	f.periods = this + "," + next // AH shows the week, but its offers follow later that day
 	res = f.check(t, name, `{}`, res.State)
-	wantChanges(t, res, `{"end_date":"2027-01-10","start_date":"2027-01-04"}`)
-	f.periods = `{"bonusStartDate":"2027-01-04","bonusEndDate":"2027-01-10"}` // the week begins
+	wantChanges(t, res)
+	f.filled = append(f.filled, "2027-01-04")
+	res = f.check(t, name, `{}`, res.State)
+	wantChanges(t, res, `{"end_date":"2027-01-10","folder_url":"https://folder.example/2027-01-04","start_date":"2027-01-04"}`)
+	f.periods = next // the week begins
 	wantChanges(t, f.check(t, name, `{}`, res.State))
 }
 

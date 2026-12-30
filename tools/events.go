@@ -29,14 +29,25 @@ func EventTypes(deps Deps) []events.Type {
 		{
 			Name:  "bonus.week_published",
 			Title: "Next bonus week published",
-			Description: "Albert Heijn published the offers of a new bonus week, usually a few days before it starts. " +
-				"Use ah_get_bonus_offers to read them, with week='next' before the start date, " +
-				"and previously_bought=true for what the user usually buys.",
+			Description: "The offers and the folder of the next bonus week can be seen. They are not valid yet: that is from start_date. " +
+				"Albert Heijn usually publishes on Friday for a week that starts on Monday; around holidays the days differ. " +
+				"Use ah_get_bonus_offers with week='next' to read them, and previously_bought=true for what the user usually buys.",
 			InputSchema:   objectSchema(nil),
-			PayloadSchema: objectSchema(map[string]any{"start_date": dateSchema, "end_date": dateSchema}, "start_date", "end_date"),
+			PayloadSchema: weekSchema,
+			Interval:      bonusCheckInterval,
+			ParseArgs:     noArgs,
+			Check:         withClient(deps, checkBonusPublished),
+		},
+		{
+			Name:  "bonus.week_started",
+			Title: "Bonus week started",
+			Description: "A new bonus week began, usually on Monday: its offers are valid now, in the store and online. " +
+				"Use ah_get_bonus_offers to read them, and previously_bought=true for what the user usually buys.",
+			InputSchema:   objectSchema(nil),
+			PayloadSchema: weekSchema,
 			Interval:      time.Hour,
 			ParseArgs:     noArgs,
-			Check:         withClient(deps, checkBonusWeek),
+			Check:         withClient(deps, checkBonusStarted),
 		},
 		{
 			Name:  "bonus_box.published",
@@ -47,7 +58,7 @@ func EventTypes(deps Deps) []events.Type {
 			PayloadSchema: objectSchema(map[string]any{
 				"start_date": dateSchema, "end_date": dateSchema, "offers": intSchema, "activations_left": intSchema,
 			}, "start_date", "end_date", "offers", "activations_left"),
-			Interval:  time.Hour,
+			Interval:  bonusCheckInterval,
 			ParseArgs: noArgs,
 			Check:     withClient(deps, checkBonusBox),
 		},
@@ -150,6 +161,9 @@ var (
 	dateSchema   = map[string]any{"type": "string", "format": "date"}
 	intSchema    = map[string]any{"type": "integer"}
 	numberSchema = map[string]any{"type": "number"}
+	weekSchema   = objectSchema(map[string]any{
+		"start_date": dateSchema, "end_date": dateSchema, "folder_url": stringSchema,
+	}, "start_date", "end_date")
 )
 
 func objectSchema(properties map[string]any, required ...string) map[string]any {
@@ -210,31 +224,6 @@ func productArgs(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, fmt.Errorf("product_ids must hold 1 to %d product IDs", maxWatchedProducts)
 	}
 	return json.Marshal(args)
-}
-
-func checkBonusWeek(ctx context.Context, c *appie.Client, _ json.RawMessage, prev events.State) (events.Result, error) {
-	periods, err := c.GetBonusPeriods(ctx)
-	if err != nil {
-		return events.Result{}, err
-	}
-	slices.SortFunc(periods, func(a, b appie.BonusPeriod) int { return cmp.Compare(a.StartDate, b.StartDate) })
-	const key = "latest"
-	latest := prev[key]
-	var res events.Result
-	for _, p := range periods {
-		if p.StartDate <= latest {
-			continue
-		}
-		latest = p.StartDate
-		if prev != nil {
-			res.Changes = append(res.Changes, events.Change{
-				Key: key, Value: latest, ID: latest, Time: time.Now(),
-				Data: map[string]any{"start_date": p.StartDate, "end_date": p.EndDate},
-			})
-		}
-	}
-	res.State = events.State{key: latest}
-	return res, nil
 }
 
 // counted is a state value with a version. The version makes a value that comes

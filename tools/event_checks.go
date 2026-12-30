@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,15 +14,93 @@ import (
 	"github.com/aaearon/ah-mcp/events"
 )
 
+// --- bonus.week_published and bonus.week_started ---
+
+func weekData(p bonusPeriod) map[string]any {
+	data := map[string]any{"start_date": p.StartDate, "end_date": p.EndDate}
+	if p.FolderURL != "" {
+		data["folder_url"] = p.FolderURL
+	}
+	return data
+}
+
+// checkBonusPublished reports a period once its offers are there. AH can show the period
+// itself hours earlier.
+func checkBonusPublished(ctx context.Context, c *appie.Client, _ json.RawMessage, prev events.State) (events.Result, error) {
+	periods, err := getBonusPeriods(ctx, c)
+	if err != nil {
+		return events.Result{}, err
+	}
+	const key = "latest"
+	latest := prev[key]
+	var res events.Result
+	for _, p := range periods {
+		if p.StartDate <= latest {
+			continue
+		}
+		filled, err := hasOffers(ctx, c, p)
+		if err != nil {
+			return events.Result{}, err
+		}
+		if !filled {
+			break
+		}
+		latest = p.StartDate
+		if prev != nil {
+			res.Changes = append(res.Changes, events.Change{Key: key, Value: latest, ID: latest, Time: time.Now(), Data: weekData(p)})
+		}
+	}
+	res.State = events.State{key: latest}
+	return res, nil
+}
+
+// hasOffers looks for one offer, because a full week takes a request per category.
+func hasOffers(ctx context.Context, c *appie.Client, p bonusPeriod) (bool, error) {
+	var failure error
+	for _, category := range p.categories() {
+		sec, err := getBonusSection(ctx, c, category, p.StartDate)
+		if err != nil {
+			failure = err
+			continue
+		}
+		if len(sec.BonusGroupOrProducts) > 0 {
+			return true, nil
+		}
+	}
+	return false, failure
+}
+
+func checkBonusStarted(ctx context.Context, c *appie.Client, _ json.RawMessage, prev events.State) (events.Result, error) {
+	periods, err := getBonusPeriods(ctx, c)
+	if err != nil {
+		return events.Result{}, err
+	}
+	return bonusStarted(periods, time.Now(), prev), nil
+}
+
+// bonusStarted reports the period that today is in, once.
+func bonusStarted(periods []bonusPeriod, now time.Time, prev events.State) events.Result {
+	const key = "current"
+	current := prev[key]
+	var res events.Result
+	if p, err := pickBonusPeriod(periods, "", dutchDate(now)); err == nil && p.StartDate > current {
+		current = p.StartDate
+		if prev != nil {
+			res.Changes = []events.Change{{Key: key, Value: current, ID: current, Time: now, Data: weekData(p)}}
+		}
+	}
+	res.State = events.State{key: current}
+	return res
+}
+
 // --- bonus_box.published ---
 
 // checkBonusBox reports the first check that finds offers in the box of a new period.
 func checkBonusBox(ctx context.Context, c *appie.Client, _ json.RawMessage, prev events.State) (events.Result, error) {
-	periods, err := c.GetBonusPeriods(ctx)
+	periods, err := getBonusPeriods(ctx, c)
 	if err != nil {
 		return events.Result{}, err
 	}
-	slices.SortFunc(periods, func(a, b appie.BonusPeriod) int { return cmp.Compare(a.StartDate, b.StartDate) })
 	const key = "latest"
 	latest := prev[key]
 	var res events.Result

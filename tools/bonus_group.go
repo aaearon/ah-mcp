@@ -39,7 +39,7 @@ const bonusGroupQuery = `query FetchBonusPromotionWithProducts($id: String, $per
 // getBonusGroupProducts fetches the products of a bonus group in a given period.
 // appie-go has this for the current period only, where a group of next week is
 // empty or has other prices.
-func getBonusGroupProducts(ctx context.Context, c *appie.Client, segmentID string, period appie.BonusPeriod) ([]appie.Product, error) {
+func getBonusGroupProducts(ctx context.Context, c *appie.Client, segmentID string, period bonusPeriod) ([]appie.Product, error) {
 	var resp struct {
 		BonusPromotions []struct {
 			Products []struct {

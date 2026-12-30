@@ -1,12 +1,9 @@
 package tools
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
-	"time"
 
 	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -69,7 +66,7 @@ const bonusBoxQuery = `query FetchBonusBoxOffers($periodStart: String, $periodEn
 
 // getBonusBox fetches the Bonus Box through GraphQL, like the AH app. The REST
 // endpoint for personal offers ignores the requested date.
-func getBonusBox(ctx context.Context, c *appie.Client, period appie.BonusPeriod) (bonusBox, error) {
+func getBonusBox(ctx context.Context, c *appie.Client, period bonusPeriod) (bonusBox, error) {
 	var resp struct {
 		Bundles []struct {
 			MaximumActivations int `json:"maximumActivations"`
@@ -96,45 +93,6 @@ func getBonusBox(ctx context.Context, c *appie.Client, period appie.BonusPeriod)
 	}
 	box.ActivationsLeft = max(box.MaximumActivations-box.ActivationsUsed, 0)
 	return box, nil
-}
-
-// getBonusPeriod returns the bonus period that arg means, as in pickBonusPeriod.
-func getBonusPeriod(ctx context.Context, c *appie.Client, arg string) (appie.BonusPeriod, error) {
-	periods, err := c.GetBonusPeriods(ctx)
-	if err != nil {
-		return appie.BonusPeriod{}, err
-	}
-	loc, err := time.LoadLocation("Europe/Amsterdam")
-	if err != nil {
-		loc = time.UTC
-	}
-	return pickBonusPeriod(periods, arg, time.Now().In(loc).Format(time.DateOnly))
-}
-
-// pickBonusPeriod returns the period that arg means: empty for the current one,
-// "next" for the one after it, or a YYYY-MM-DD date in it. Periods shift around
-// holidays, so they do not always start on Monday.
-func pickBonusPeriod(periods []appie.BonusPeriod, arg, today string) (appie.BonusPeriod, error) {
-	arg = strings.ToLower(strings.TrimSpace(arg))
-	date := cmp.Or(arg, today)
-	if arg == "next" {
-		date = today
-	} else if _, err := time.Parse(time.DateOnly, date); err != nil {
-		return appie.BonusPeriod{}, fmt.Errorf("invalid date %q (expected YYYY-MM-DD, 'next', or empty)", arg)
-	}
-	var next appie.BonusPeriod
-	for _, p := range periods {
-		if arg != "next" && p.StartDate <= date && date <= p.EndDate {
-			return p, nil
-		}
-		if arg == "next" && p.StartDate > date && (next.StartDate == "" || p.StartDate < next.StartDate) {
-			next = p
-		}
-	}
-	if next.StartDate != "" {
-		return next, nil
-	}
-	return next, fmt.Errorf("AH has not published a bonus period for %q", cmp.Or(arg, date))
 }
 
 func registerGetBonusBox(s *server.MCPServer, deps Deps) {
