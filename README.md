@@ -261,9 +261,17 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | `ah_get_bonus_offers` | Bonus/promotional offers. Optional `week='next'` to preview next week. Optional keyword filter. |
 | `ah_get_spotlight_bonus_products` | Curated featured/spotlight bonus subset. Optional `limit`. |
 | `ah_get_bonus_box` | Personalized weekly Bonus Box offers. Optional `date` (empty, `next`, or any `YYYY-MM-DD` in the week). |
-| `ah_get_bonus_group_products` | All products in a specific bonus deal group (e.g. "2+1 gratis"). Use `segment_id` from `ah_get_bonus_offers`. |
+| `ah_get_bonus_group_products` | All products in a specific bonus deal group (e.g. "2+1 gratis"). Use `segment_id` from `ah_get_bonus_offers`, and `week='next'` for next week's offers. |
 | `ah_get_last_chance_items` | Vandaag-af / clearance items from a specific store. |
 | `ah_search_stores` | Find AH stores near a postal code (or your registered address). |
+| `ah_get_previously_bought` | Everything you bought before, online and in store. Optional `query`, `limit`, `page`. |
+
+### Recipes
+
+| Tool | Description |
+|---|---|
+| `ah_search_recipes` | Search Allerhande recipes by dish or ingredient. |
+| `ah_get_recipe` | Ingredients, steps, times and nutrition of one recipe. |
 
 ### Shopping cart (online order)
 
@@ -280,6 +288,7 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | Tool | Description |
 |---|---|
 | `ah_get_fulfillments` | All open order fulfillments with full delivery slot, address, and status (unfiltered). |
+| `ah_get_delivery_slots` | Available delivery slots and their prices for your own address. Optional `date`. View only. |
 | `ah_get_order_history` | Upcoming delivery orders with status, modifiable flag and the deadline for changes. |
 | `ah_get_past_orders` | Past/delivered orders. |
 | `ah_get_order_details` | Full item list for a specific past or upcoming order. Past orders include delivered quantities and the invoice ID. |

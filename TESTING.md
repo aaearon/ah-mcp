@@ -448,6 +448,19 @@ Error case: list_id=""
 Expect: errResult "list_id is required"
 ```
 
+### 11.5 Recipes, delivery slots and previously bought
+```
+Prompt: "Find a recipe with chicken and put the ingredients on my shopping list"
+Tools:  ah_search_recipes, ah_get_recipe, ah_search_products_bulk, ah_add_to_shopping_list
+
+Prompt: "When can AH deliver tomorrow?"
+Tool:   ah_get_delivery_slots date=<tomorrow>
+Expect: Slots in Dutch time for your own address, with prices.
+
+Prompt: "Which cheese have I bought before?"
+Tool:   ah_get_previously_bought query=kaas
+```
+
 ---
 
 ## 12. MCP Events

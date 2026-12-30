@@ -142,6 +142,9 @@ func registerGetBonusGroupProducts(s *server.MCPServer, deps Deps) {
 			mcp.Required(),
 			mcp.Description("Bonus segment ID from the bonus_segment_id field in ah_get_bonus_offers"),
 		),
+		mcp.WithString("week",
+			mcp.Description("'current' (default) or 'next'. Use the same week as in ah_get_bonus_offers."),
+		),
 	)
 	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if !deps.IsAuthenticated() {
@@ -160,7 +163,16 @@ func registerGetBonusGroupProducts(s *server.MCPServer, deps Deps) {
 			return errResult("segment_id is required"), nil
 		}
 
-		products, err := c.GetBonusGroupProducts(ctx, segmentID)
+		week := strings.ToLower(strings.TrimSpace(req.GetString("week", "current")))
+		if week != "current" && week != "next" {
+			return errResult(fmt.Sprintf("invalid week %q (expected 'current' or 'next')", week)), nil
+		}
+		period, err := getBonusPeriod(ctx, c, strings.TrimPrefix(week, "current"))
+		if err != nil {
+			return errResult(fmt.Sprintf("Failed to get bonus group products for %s: %v", segmentID, err)), nil
+		}
+
+		products, err := getBonusGroupProducts(ctx, c, segmentID, period)
 		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get bonus group products for %s: %v", segmentID, err)), nil
 		}
@@ -384,7 +396,7 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 				"Defaults to the current week; pass week='next' to preview next week's bonus once AH publishes it (typically a few days before the period starts). "+
 				"Supports optional keyword filter to find e.g. cheese on bonus: set query='kaas'. "+
 				"Group deals (e.g. '2+1 gratis', 'Alle yoghurt 25% korting') have id=0 and a non-empty bonus_segment_id — "+
-				"pass that to ah_get_bonus_group_products to see the individual products in the group. "+
+				"pass that, with the same week, to ah_get_bonus_group_products to see the individual products in the group. "+
 				"Returns id, bonus_segment_id, title, original_price, bonus_price, discount_percentage, bonus_mechanism.",
 		),
 		mcp.WithString("limit",
@@ -1251,6 +1263,19 @@ func getBonusBox(ctx context.Context, c *appie.Client, period appie.BonusPeriod)
 	return box, nil
 }
 
+// getBonusPeriod returns the bonus period that arg means, as in pickBonusPeriod.
+func getBonusPeriod(ctx context.Context, c *appie.Client, arg string) (appie.BonusPeriod, error) {
+	periods, err := c.GetBonusPeriods(ctx)
+	if err != nil {
+		return appie.BonusPeriod{}, err
+	}
+	loc, err := time.LoadLocation("Europe/Amsterdam")
+	if err != nil {
+		loc = time.UTC
+	}
+	return pickBonusPeriod(periods, arg, time.Now().In(loc).Format(time.DateOnly))
+}
+
 // pickBonusPeriod returns the period that arg means: empty for the current one,
 // "next" for the one after it, or a YYYY-MM-DD date in it. Periods shift around
 // holidays, so they do not always start on Monday.
@@ -1303,17 +1328,9 @@ func registerGetBonusBox(s *server.MCPServer, deps Deps) {
 			return errResult(fmt.Sprintf("Client error: %v", err)), nil
 		}
 
-		periods, err := c.GetBonusPeriods(ctx)
+		period, err := getBonusPeriod(ctx, c, req.GetString("date", ""))
 		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get personal bonus box: %v", err)), nil
-		}
-		loc, err := time.LoadLocation("Europe/Amsterdam")
-		if err != nil {
-			loc = time.UTC
-		}
-		period, err := pickBonusPeriod(periods, req.GetString("date", ""), time.Now().In(loc).Format(time.DateOnly))
-		if err != nil {
-			return errResult(err.Error()), nil
 		}
 
 		// Intentionally not cached: GlobalCache is process-wide and not scoped to
