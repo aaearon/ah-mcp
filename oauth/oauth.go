@@ -192,8 +192,13 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		if !strings.EqualFold(scheme, "Bearer") {
 			token = ""
 		}
-		if s.isStatic(token) || s.isStatic(r.URL.Query().Get("token")) || s.validAccess(r.Context(), token) {
+		if s.isStatic(token) || s.isStatic(r.URL.Query().Get("token")) {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if clientID, ok := s.validAccess(r.Context(), token); ok {
+			ctx := context.WithValue(r.Context(), clientHostKey{}, s.clientHost(clientID))
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		challenge := fmt.Sprintf(`Bearer resource_metadata="%s%s%s"`, s.BaseURL, metadataPath, s.MCPPath)
@@ -205,26 +210,50 @@ func (s *Server) guard(next http.Handler) http.Handler {
 	})
 }
 
+type clientHostKey struct{}
+
+// ClientHost returns the host that the client of an authorized request registered for
+// its redirects, such as "claude.ai". It is "" for the static token, and for a client
+// that registered several hosts.
+func ClientHost(ctx context.Context) string {
+	host, _ := ctx.Value(clientHostKey{}).(string)
+	return host
+}
+
+func (s *Server) clientHost(clientID string) string {
+	host := ""
+	for _, uri := range s.redirectURIs(clientID) {
+		u, err := url.Parse(uri)
+		if err != nil || host != "" && host != u.Hostname() {
+			return ""
+		}
+		host = u.Hostname()
+	}
+	return host
+}
+
 func (s *Server) isStatic(token string) bool {
 	return s.StaticToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.StaticToken)) == 1
 }
 
-func (s *Server) validAccess(ctx context.Context, token string) bool {
-	account := s.accountOf(token)
-	return account != "" && account == s.Account(ctx)
+// validAccess returns the client that an access token was issued to, if the token's
+// account is signed in.
+func (s *Server) validAccess(ctx context.Context, token string) (clientID string, ok bool) {
+	clientID, account := s.grantOf(token)
+	return clientID, account != "" && account == s.Account(ctx)
 }
 
-// accountOf returns the account that an access token belongs to, or "".
-func (s *Server) accountOf(token string) string {
+// grantOf returns the client and the account that an access token belongs to, or "".
+func (s *Server) grantOf(token string) (clientID, account string) {
 	h := hash(token)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, g := range s.state.Grants {
 		if expires, ok := g.Access[h]; ok && time.Now().Before(expires) {
-			return g.Account
+			return g.ClientID, g.Account
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // register handles dynamic client registration (RFC 7591). The client ID itself

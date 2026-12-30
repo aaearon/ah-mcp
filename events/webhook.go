@@ -24,11 +24,9 @@ import (
 )
 
 const (
-	maxWebhooks = 32
-	minTTL      = time.Minute
-	// maxTTL is short because subscriptions live in memory. After a restart they
-	// return, with their cursor, when the client refreshes.
-	maxTTL         = time.Hour
+	maxWebhooks    = 32
+	minTTL         = time.Minute
+	maxTTL         = 24 * time.Hour // also the default
 	verifiedFor    = 24 * time.Hour
 	secretGrace    = 10 * time.Minute
 	attemptTimeout = 10 * time.Second
@@ -42,7 +40,7 @@ type webhooks struct {
 
 	mu       sync.Mutex
 	subs     map[string]*webhook
-	verified map[string]time.Time // callback URL → end of the verification
+	verified map[string]time.Time // hash of account and callback URL → end of the verification
 }
 
 func newWebhooks(s *Server) *webhooks {
@@ -55,18 +53,14 @@ func newWebhooks(s *Server) *webhooks {
 	}
 }
 
-// webhook is a live subscription. webhooks.mu guards the fields below stop.
+// webhook is a live subscription. webhooks.mu guards the fields below stop, and those
+// of the record that change.
 type webhook struct {
-	id, url string
-	sub     subscription
-	stop    context.CancelFunc
+	record
+	sub  subscription
+	stop context.CancelFunc
 
-	expires     time.Time
 	expiry      *time.Timer
-	secret      []byte
-	oldSecret   []byte // also signs until oldUntil, after a rotation
-	oldUntil    time.Time
-	cursor      string // everything up to here was delivered or given up on
 	lastSuccess time.Time
 	lastError   string
 	failedSince time.Time
@@ -94,7 +88,8 @@ func (h *webhooks) subscribe(ctx context.Context, p params, sub subscription) (a
 	h.mu.Lock()
 	w, live := h.subs[id]
 	full := !live && len(h.subs) >= maxWebhooks
-	verified := time.Now().Before(h.verified[target])
+	verifiedKey := hash(sub.account, target)
+	verified := time.Now().Before(h.verified[verifiedKey])
 	h.mu.Unlock()
 	if full {
 		return nil, &Error{Code: codeResourceExhausted, Message: "too many webhook subscriptions", Data: map[string]any{"limit": "subscriptions", "max": maxWebhooks}}
@@ -113,33 +108,44 @@ func (h *webhooks) subscribe(ctx context.Context, p params, sub subscription) (a
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.verified[target] = time.Now().Add(verifiedFor)
+	h.verified[verifiedKey] = time.Now().Add(verifiedFor)
 	result := map[string]any{"resultType": "complete", "id": id, "truncated": false}
 	if current, ok := h.subs[id]; ok {
 		w = current
-		if !hmac.Equal(w.secret, secret) {
-			w.oldSecret, w.oldUntil, w.secret = w.secret, time.Now().Add(secretGrace), secret
+		if !hmac.Equal(w.Secret, secret) {
+			w.OldSecret, w.OldUntil, w.Secret = w.Secret, time.Now().Add(secretGrace), secret
 		}
 		result["deliveryStatus"] = w.status()
 	} else {
 		if live { // it expired during this call
 			return nil, &Error{Code: codeInternal, Message: "subscription expired during the refresh; subscribe again"}
 		}
-		runCtx, stop := context.WithCancel(context.Background())
-		w = &webhook{id: id, url: target, sub: sub, stop: stop, secret: secret, cursor: b.start}
-		h.subs[id] = w
-		w.expiry = time.AfterFunc(ttl, func() { h.expire(w) })
-		go h.run(runCtx, w, b)
+		w = h.start(record{
+			ID: id, URL: target, Name: sub.Name, Args: sub.args, Account: sub.account, Dialect: h.s.dialect(ctx),
+			Expires: time.Now().Add(ttl), Secret: secret, Cursor: b.start,
+		}, sub, &b)
 		result["truncated"] = b.truncated
 	}
-	w.expires = time.Now().Add(ttl)
+	w.Expires = time.Now().Add(ttl)
 	w.expiry.Reset(ttl)
-	result["refreshBefore"] = w.expires.UTC().Format(time.RFC3339)
-	result["cursor"] = w.cursor
+	h.save()
+	result["refreshBefore"] = w.Expires.UTC().Format(time.RFC3339)
+	result["cursor"] = w.Cursor
 	return result, nil
 }
 
-func (h *webhooks) unsubscribe(p params, sub subscription) (any, *Error) {
+// start runs the subscription in r until it expires or is removed. first holds the
+// events to begin with; without it, a check comes first. The caller holds h.mu.
+func (h *webhooks) start(r record, sub subscription, first *batch) *webhook {
+	ctx, stop := context.WithCancel(context.Background())
+	w := &webhook{record: r, sub: sub, stop: stop}
+	h.subs[r.ID] = w
+	w.expiry = time.AfterFunc(time.Until(r.Expires), func() { h.expire(w) })
+	go h.run(ctx, w, first)
+	return w
+}
+
+func (h *webhooks) unsubscribe(ctx context.Context, p params, sub subscription) (any, *Error) {
 	target, e := callbackURL(p)
 	if e != nil {
 		return nil, e
@@ -147,16 +153,17 @@ func (h *webhooks) unsubscribe(p params, sub subscription) (any, *Error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	w, ok := h.subs[h.id(target, sub)]
-	if !ok {
+	if ok {
+		h.remove(w)
+	} else if h.s.dialect(ctx) != OpenAI {
 		return nil, &Error{Code: codeNotFound, Message: "no such subscription", Data: map[string]any{"kind": "subscription"}}
 	}
-	h.remove(w)
 	return map[string]any{"resultType": "complete"}, nil
 }
 
 // id derives the subscription ID from the subscription key.
 func (h *webhooks) id(target string, sub subscription) string {
-	return "sub_" + hash(h.s.principal, target, sub.Name, string(sub.args))
+	return "sub_" + hash(sub.account, target, sub.Name, string(sub.args))
 }
 
 func callbackURL(p params) (string, *Error) {
@@ -174,17 +181,20 @@ func callbackURL(p params) (string, *Error) {
 func (h *webhooks) remove(w *webhook) {
 	w.stop()
 	w.expiry.Stop()
-	if h.subs[w.id] == w {
-		delete(h.subs, w.id)
+	if h.subs[w.ID] == w {
+		delete(h.subs, w.ID)
+		h.save()
 	}
 }
 
 func (h *webhooks) expire(w *webhook) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !time.Now().Before(w.expires) { // else it was refreshed just now
-		h.remove(w)
+	if left := time.Until(w.Expires); left > 0 { // refreshed just now, or the clock changed
+		w.expiry.Reset(left)
+		return
 	}
+	h.remove(w)
 }
 
 func (w *webhook) status() map[string]any {
@@ -199,70 +209,94 @@ func (w *webhook) status() map[string]any {
 	return status
 }
 
-// run delivers the events in b and then those of later checks, until ctx ends.
-// Events go out one at a time, so an event's cursor is always safe to store.
-func (h *webhooks) run(ctx context.Context, w *webhook, b batch) {
-	for {
-		for _, ev := range b.events {
-			h.deliver(ctx, w, "msg_"+randomID(), ev)
-			if ctx.Err() != nil {
-				return
-			}
-			h.setCursor(w, ev.Cursor)
-		}
-		h.setCursor(w, b.end)
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(w.sub.Interval):
-			}
-			from := b.end
-			next, e := h.s.check(ctx, w.sub, &from, nil)
-			if ctx.Err() != nil {
-				return
-			}
-			if e != nil && e.Code == codeForbidden {
-				h.deliver(ctx, w, "msg_terminated_"+randomID(), map[string]any{"type": "terminated", "error": e})
-				h.mu.Lock()
-				h.remove(w)
-				h.mu.Unlock()
-				return
-			}
-			if e == nil {
-				b = next
-				break
-			}
-		}
-		if b.truncated {
-			h.deliver(ctx, w, "msg_gap_"+randomID(), map[string]any{"type": "gap", "cursor": b.start})
-		}
+// run delivers the events in first, if any, and then those of later checks, until ctx
+// ends. Events go out one at a time, so an event's cursor is always safe to store.
+func (h *webhooks) run(ctx context.Context, w *webhook, first *batch) {
+	var wait time.Duration
+	if first != nil {
+		h.deliverEvents(ctx, w, *first)
+		wait = first.next
 	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		h.mu.Lock()
+		from := w.Cursor
+		h.mu.Unlock()
+		b, e := h.s.check(ctx, w.sub, &from, nil)
+		wait = b.next
+		switch {
+		case ctx.Err() != nil:
+			return
+		case e != nil && e.Code == codeForbidden:
+			h.s.Logf("webhook %s: ending: %v", w.ID, e.Data["reason"])
+			h.control(ctx, w, "terminated", map[string]any{"error": e})
+			h.mu.Lock()
+			h.remove(w)
+			h.mu.Unlock()
+			return
+		case e != nil:
+			continue
+		case b.truncated:
+			h.control(ctx, w, "gap", map[string]any{"cursor": b.start})
+		}
+		h.deliverEvents(ctx, w, b)
+	}
+}
+
+func (h *webhooks) deliverEvents(ctx context.Context, w *webhook, b batch) {
+	for _, ev := range b.events {
+		msgID := "msg_" + randomID()
+		if w.Dialect == OpenAI {
+			msgID = ev.EventID
+		}
+		h.deliver(ctx, w, msgID, ev)
+		if ctx.Err() != nil {
+			return
+		}
+		h.setCursor(w, ev.Cursor)
+	}
+	h.setCursor(w, b.end)
+}
+
+// control sends a control message. ChatGPT does not support any but verification.
+func (h *webhooks) control(ctx context.Context, w *webhook, kind string, message map[string]any) {
+	if w.Dialect == OpenAI {
+		h.s.Logf("webhook %s: not sending %q", w.ID, kind)
+		return
+	}
+	message["type"] = kind
+	h.deliver(ctx, w, "msg_"+kind+"_"+randomID(), message)
 }
 
 func (h *webhooks) setCursor(w *webhook, cursor string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	w.cursor = cursor
+	if w.Cursor != cursor {
+		w.Cursor = cursor
+		h.save()
+	}
 }
 
 // deliver posts a message, with retries, and gives up on it after the last one.
 func (h *webhooks) deliver(ctx context.Context, w *webhook, msgID string, message any) {
 	body, err := json.Marshal(message)
 	if err != nil {
-		h.s.logf("webhook %s: %v", w.id, err)
+		h.s.Logf("webhook %s: %v", w.ID, err)
 		return
 	}
 	for attempt := 0; ; attempt++ {
 		h.mu.Lock()
-		secrets := [][]byte{w.secret}
-		if time.Now().Before(w.oldUntil) {
-			secrets = append(secrets, w.oldSecret)
+		secrets := [][]byte{w.Secret}
+		if time.Now().Before(w.OldUntil) {
+			secrets = append(secrets, w.OldSecret)
 		}
 		h.mu.Unlock()
 
-		status, _, reason := h.post(ctx, w.id, w.url, msgID, body, secrets...)
+		status, _, reason := h.post(ctx, w.ID, w.URL, msgID, body, secrets...)
 		if ctx.Err() != nil {
 			return
 		}
@@ -281,7 +315,7 @@ func (h *webhooks) deliver(ctx context.Context, w *webhook, msgID string, messag
 		}
 		final := status == http.StatusGone || status == http.StatusRequestEntityTooLarge
 		if final || attempt == len(h.backoff) {
-			h.s.logf("webhook %s: gave up on %s: %s", w.id, msgID, reason)
+			h.s.Logf("webhook %s: gave up on %s: %s", w.ID, msgID, reason)
 			return
 		}
 		select {
@@ -333,7 +367,7 @@ func (h *webhooks) post(ctx context.Context, subID, target, msgID string, body [
 
 	resp, err := h.client.Do(req)
 	if err != nil {
-		h.s.logf("webhook %s: %v", subID, err)
+		h.s.Logf("webhook %s: %v", subID, err)
 		return 0, nil, errorCategory(err)
 	}
 	defer resp.Body.Close()

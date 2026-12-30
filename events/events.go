@@ -7,6 +7,9 @@
 // Albert Heijn offers no event feed. An event [Type] therefore compares the current
 // state with an earlier one, and the cursor holds that earlier state. The client
 // keeps the cursor, so poll and push need no stored state and survive a restart.
+// Webhook subscriptions are stored in [Config.WebhookFile].
+//
+// ChatGPT speaks an earlier draft of the extension; see [OpenAI].
 package events
 
 import (
@@ -35,6 +38,9 @@ const (
 	maxStreams       = 32
 	checkTimeout     = time.Minute
 
+	minNext = time.Minute
+	maxNext = 24 * time.Hour
+
 	defaultHeartbeat = 30 * time.Second
 	minHeartbeat     = 5 * time.Second
 	maxHeartbeat     = time.Minute
@@ -52,6 +58,39 @@ const (
 	codeUnsupported       = -32026
 	codeCallbackEndpoint  = -32027
 )
+
+// Dialect is a version of the extension. It decides what a client receives.
+type Dialect string
+
+const (
+	// Current is the published extension.
+	Current Dialect = ""
+	// OpenAI is what ChatGPT implements: webhooks only, from docs/design-sketch-proposal.md
+	// in modelcontextprotocol/experimental-ext-triggers-events, before its error codes
+	// were renumbered.
+	OpenAI Dialect = "openai"
+)
+
+// draftCodes maps the error codes of the extension to those of the draft.
+var draftCodes = map[int]int{
+	codeNotFound:          -32011,
+	codeForbidden:         -32012,
+	codeResourceExhausted: -32013,
+	codeUnsupported:       -32014,
+	codeCallbackEndpoint:  -32015,
+}
+
+// translate returns e with the error code of the dialect.
+func (d Dialect) translate(e *Error) *Error {
+	if e == nil || d != OpenAI {
+		return e
+	}
+	code, ok := draftCodes[e.Code]
+	if !ok {
+		return e
+	}
+	return &Error{Code: code, Message: e.Message, Data: e.Data}
+}
 
 // ErrForbidden is returned by [Type.Check] if the account has no access (any more).
 var ErrForbidden = errors.New("not logged in to Albert Heijn; call ah_login first")
@@ -85,13 +124,15 @@ type Result struct {
 	Changes []Change // oldest first
 	// Gap says that prev is too old to tell which events happened since.
 	Gap bool
+	// Next is the time until the next check, if it is not Type.Interval.
+	Next time.Duration
 }
 
 // Type is an event type that clients can subscribe to.
 type Type struct {
 	Name, Title, Description   string
 	InputSchema, PayloadSchema map[string]any
-	// Interval is the time between two checks.
+	// Interval is the time between two checks, unless Result.Next is set.
 	Interval time.Duration
 	// ParseArgs validates subscription arguments and returns their canonical form.
 	ParseArgs func(json.RawMessage) (json.RawMessage, error)
@@ -100,24 +141,47 @@ type Type struct {
 	Check func(ctx context.Context, args json.RawMessage, prev State) (Result, error)
 }
 
-// Server answers events/* requests.
-type Server struct {
-	types     []Type
-	principal string
-	webhooks  *webhooks
-	logf      func(format string, args ...any)
-	streams   atomic.Int32
+// Config configures a [Server].
+type Config struct {
+	Types []Type
+	// Account returns the ID of the account that is logged in now, or "". A
+	// subscription ends when it is no longer the account that subscribed.
+	Account func(context.Context) string
+	// Webhooks turns on webhook delivery. The extension allows it only if callers are
+	// authenticated.
+	Webhooks bool
+	// WebhookFile stores the webhook subscriptions, with their secrets. If it is
+	// empty, they do not survive a restart.
+	WebhookFile string
+	// Dialect returns the dialect of the client that sent a request. Without it,
+	// every client gets [Current].
+	Dialect func(context.Context) Dialect
+	Logf    func(format string, args ...any)
 }
 
-// NewServer returns a server for the given event types. principal names the
-// authenticated caller. Without one, webhook delivery is off, as the extension
-// requires.
-func NewServer(types []Type, principal string, logf func(format string, args ...any)) *Server {
-	s := &Server{types: types, principal: principal, logf: logf}
-	if principal != "" {
+// Server answers events/* requests.
+type Server struct {
+	Config
+	webhooks *webhooks
+	streams  atomic.Int32
+}
+
+// NewServer returns a server that continues the webhook subscriptions in
+// cfg.WebhookFile, if there are any.
+func NewServer(cfg Config) *Server {
+	s := &Server{Config: cfg}
+	if cfg.Webhooks {
 		s.webhooks = newWebhooks(s)
+		s.webhooks.resume()
 	}
 	return s
+}
+
+func (s *Server) dialect(ctx context.Context) Dialect {
+	if s.Dialect == nil {
+		return Current
+	}
+	return s.Dialect(ctx)
 }
 
 type occurrence struct {
@@ -144,42 +208,71 @@ type params struct {
 	} `json:"delivery"`
 }
 
-// subscription is what a client listens for: an event type with arguments.
+// subscription is what a client listens for: an event type with arguments, for the
+// account that was logged in when it subscribed.
 type subscription struct {
 	Type
-	args json.RawMessage
+	args    json.RawMessage
+	account string
 }
 
-func (s *Server) parse(raw json.RawMessage) (params, subscription, *Error) {
+func forbidden(reason string) *Error {
+	return &Error{Code: codeForbidden, Message: "Forbidden", Data: map[string]any{"reason": reason}}
+}
+
+// checkAccount reports an error unless the account of sub is logged in.
+func (s *Server) checkAccount(ctx context.Context, sub subscription) *Error {
+	switch s.Account(ctx) {
+	case "":
+		return forbidden(ErrForbidden.Error())
+	case sub.account:
+		return nil
+	}
+	return forbidden("another Albert Heijn account logged in; subscribe again")
+}
+
+func (s *Server) parse(ctx context.Context, raw json.RawMessage) (params, subscription, *Error) {
 	var p params
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return p, subscription{}, &Error{Code: codeInvalidParams, Message: "invalid params: " + err.Error()}
 	}
-	for _, t := range s.types {
-		if t.Name != p.Name {
+	if len(p.Arguments) == 0 || string(p.Arguments) == "null" {
+		p.Arguments = json.RawMessage("{}")
+	}
+	sub, e := s.subscription(p.Name, p.Arguments)
+	if e != nil {
+		return p, sub, e
+	}
+	if sub.account = s.Account(ctx); sub.account == "" {
+		return p, sub, forbidden(ErrForbidden.Error())
+	}
+	return p, sub, nil
+}
+
+// subscription returns the subscription to an event type, without an account.
+func (s *Server) subscription(name string, rawArgs json.RawMessage) (subscription, *Error) {
+	for _, t := range s.Types {
+		if t.Name != name {
 			continue
 		}
-		if len(p.Arguments) == 0 || string(p.Arguments) == "null" {
-			p.Arguments = json.RawMessage("{}")
-		}
-		args, err := t.ParseArgs(p.Arguments)
+		args, err := t.ParseArgs(rawArgs)
 		if err != nil {
-			return p, subscription{}, &Error{Code: codeInvalidParams, Message: "invalid arguments: " + err.Error()}
+			return subscription{}, &Error{Code: codeInvalidParams, Message: "invalid arguments: " + err.Error()}
 		}
-		return p, subscription{t, args}, nil
+		return subscription{Type: t, args: args}, nil
 	}
-	return p, subscription{}, &Error{Code: codeNotFound, Message: fmt.Sprintf("unknown event %q", p.Name), Data: map[string]any{"kind": "event"}}
+	return subscription{}, &Error{Code: codeNotFound, Message: fmt.Sprintf("unknown event %q", name), Data: map[string]any{"kind": "event"}}
 }
 
 // call answers every events/* request except events/stream.
 func (s *Server) call(ctx context.Context, method string, raw json.RawMessage) (any, *Error) {
 	switch method {
 	case "events/list":
-		return s.list(), nil
+		return s.list(s.dialect(ctx)), nil
 	case "events/poll":
 		return s.poll(ctx, raw)
 	case "events/subscribe", "events/unsubscribe":
-		p, sub, e := s.parse(raw)
+		p, sub, e := s.parse(ctx, raw)
 		if e != nil {
 			return nil, e
 		}
@@ -189,18 +282,21 @@ func (s *Server) call(ctx context.Context, method string, raw json.RawMessage) (
 		if method == "events/subscribe" {
 			return s.webhooks.subscribe(ctx, p, sub)
 		}
-		return s.webhooks.unsubscribe(p, sub)
+		return s.webhooks.unsubscribe(ctx, p, sub)
 	}
 	return nil, &Error{Code: codeMethodNotFound, Message: "method not found: " + method}
 }
 
-func (s *Server) list() any {
-	delivery := []string{"poll", "push"}
+func (s *Server) list(dialect Dialect) any {
+	delivery := []string{}
+	if dialect != OpenAI {
+		delivery = append(delivery, "poll", "push")
+	}
 	if s.webhooks != nil {
 		delivery = append(delivery, "webhook")
 	}
-	list := make([]map[string]any, 0, len(s.types))
-	for _, t := range s.types {
+	list := make([]map[string]any, 0, len(s.Types))
+	for _, t := range s.Types {
 		list = append(list, map[string]any{
 			"name": t.Name, "title": t.Title, "description": t.Description, "delivery": delivery,
 			"inputSchema": t.InputSchema, "payloadSchema": t.PayloadSchema,
@@ -210,7 +306,7 @@ func (s *Server) list() any {
 }
 
 func (s *Server) poll(ctx context.Context, raw json.RawMessage) (any, *Error) {
-	p, sub, e := s.parse(raw)
+	p, sub, e := s.parse(ctx, raw)
 	if e != nil {
 		return nil, e
 	}
@@ -232,7 +328,7 @@ func (s *Server) poll(ctx context.Context, raw json.RawMessage) (any, *Error) {
 	}
 	return map[string]any{
 		"resultType": "complete", "events": events, "cursor": cursor,
-		"truncated": b.truncated, "hasMore": hasMore, "nextPollMs": sub.Interval.Milliseconds(),
+		"truncated": b.truncated, "hasMore": hasMore, "nextPollMs": b.next.Milliseconds(),
 	}, nil
 }
 
@@ -241,9 +337,12 @@ type batch struct {
 	events     []occurrence
 	start, end string // cursors before the first event and after everything
 	truncated  bool
+	next       time.Duration // until the next check
 }
 
 type cursor struct {
+	// Account is a hash of the account whose state this is.
+	Account string `json:"a"`
 	// Epoch makes event IDs unique to a subscription.
 	Epoch string `json:"e"`
 	State State  `json:"s"`
@@ -254,40 +353,52 @@ func (c cursor) String() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func parseCursor(s string) (cursor, bool) {
+// parseCursor returns the cursor in s if it is usable for the account.
+func parseCursor(s, account string) (cursor, bool) {
 	var c cursor
 	if len(s) > maxCursorLen {
 		return c, false
 	}
 	b, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil || json.Unmarshal(b, &c) != nil || c.Epoch == "" || c.State == nil {
+	if err != nil || json.Unmarshal(b, &c) != nil || c.Epoch == "" || c.State == nil || c.Account != hash(account) {
 		return cursor{}, false
 	}
 	return c, true
 }
 
-// check finds the events since the cursor from.
+// check finds the events since the cursor from. It returns nothing if another account
+// logs in meanwhile.
 func (s *Server) check(ctx context.Context, sub subscription, from *string, maxAgeMs *int64) (batch, *Error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 
-	b := batch{events: []occurrence{}}
+	b := batch{events: []occurrence{}, next: sub.Interval}
+	if e := s.checkAccount(ctx, sub); e != nil {
+		return b, e
+	}
 	var prev cursor
 	if from != nil {
 		var ok bool
-		prev, ok = parseCursor(*from)
+		prev, ok = parseCursor(*from, sub.account)
 		b.truncated = !ok
 	}
 	if prev.Epoch == "" {
 		prev.Epoch = randomID()
 	}
+	at := cursor{Account: hash(sub.account), Epoch: prev.Epoch}
 	res, err := sub.Check(ctx, sub.args, prev.State)
+	if e := s.checkAccount(ctx, sub); e != nil {
+		return b, e
+	}
 	if errors.Is(err, ErrForbidden) {
-		return b, &Error{Code: codeForbidden, Message: "Forbidden", Data: map[string]any{"reason": err.Error()}}
+		return b, forbidden(err.Error())
 	}
 	if err != nil {
-		s.logf("check %s: %v", sub.Name, err)
+		s.Logf("check %s: %v", sub.Name, err)
 		return b, &Error{Code: codeInternal, Message: "UpstreamError", Data: map[string]any{"reason": "the Albert Heijn API request failed"}}
+	}
+	if res.Next != 0 {
+		b.next = min(max(res.Next, minNext), maxNext)
 	}
 	if res.Gap {
 		res.Changes, b.truncated = nil, true
@@ -311,7 +422,7 @@ func (s *Server) check(ctx context.Context, sub subscription, from *string, maxA
 			delete(state, c.Key)
 		}
 	}
-	at := cursor{prev.Epoch, state}
+	at.State = state
 	b.start = at.String()
 	for _, c := range changes {
 		state[c.Key] = c.Value
@@ -324,7 +435,8 @@ func (s *Server) check(ctx context.Context, sub subscription, from *string, maxA
 			Timestamp: c.Time.UTC().Format(time.RFC3339), Data: c.Data, Cursor: at.String(),
 		})
 	}
-	b.end = cursor{prev.Epoch, res.State}.String()
+	at.State = res.State
+	b.end = at.String()
 	return b, nil
 }
 
@@ -337,7 +449,7 @@ type notification struct {
 // stream serves an events/stream request until ctx ends or the subscription does.
 // It returns an error only before the first message.
 func (s *Server) stream(ctx context.Context, id, raw json.RawMessage, send func(any) error) *Error {
-	p, sub, e := s.parse(raw)
+	p, sub, e := s.parse(ctx, raw)
 	if e != nil {
 		return e
 	}
@@ -386,7 +498,7 @@ func (s *Server) stream(ctx context.Context, id, raw json.RawMessage, send func(
 		err *Error
 	}
 	checked := make(chan outcome, 1)
-	next := time.NewTimer(sub.Interval)
+	next := time.NewTimer(b.next)
 	defer next.Stop()
 	for {
 		ok := true
@@ -403,7 +515,7 @@ func (s *Server) stream(ctx context.Context, id, raw json.RawMessage, send func(
 				checked <- outcome{b, e}
 			}()
 		case o := <-checked:
-			next.Reset(sub.Interval)
+			next.Reset(o.next)
 			switch {
 			case ctx.Err() != nil:
 				return nil

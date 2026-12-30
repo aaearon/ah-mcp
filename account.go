@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -22,6 +23,10 @@ func acceptLogin(tokensPath string) func(context.Context, *tokenFile) error {
 			return errors.New("identify account: AH returned no member ID")
 		}
 		tokens.MemberID = member.ID
+		// Keeps a refresh from writing the previous account back, and requests from
+		// using its client after the new tokens are stored.
+		refreshMu.Lock()
+		defer refreshMu.Unlock()
 		if err := SaveTokens(tokensPath, tokens); err != nil {
 			return err
 		}
@@ -34,6 +39,20 @@ func acceptLogin(tokensPath string) func(context.Context, *tokenFile) error {
 // login if needed, or "" if there is none. If AH cannot be reached, it assumes that
 // the login still works.
 func currentAccount(ctx context.Context, tokensPath string) string {
+	account := subscriberAccount(ctx, tokensPath)
+	if account == unknownAccount {
+		return ""
+	}
+	return account
+}
+
+// unknownAccount stands for the account of a tokens file without a member ID, which
+// older versions wrote.
+const unknownAccount = "unknown"
+
+// subscriberAccount is currentAccount, but returns unknownAccount for a login that
+// does not say whose it is, so that event subscriptions work with it.
+func subscriberAccount(ctx context.Context, tokensPath string) string {
 	if IsAuthenticated(tokensPath) {
 		_ = RefreshIfNeeded(ctx, tokensPath) // a refusal shows in IsAuthenticated
 	}
@@ -44,7 +63,7 @@ func currentAccount(ctx context.Context, tokensPath string) string {
 	if err != nil || tokens == nil {
 		return ""
 	}
-	return tokens.MemberID
+	return cmp.Or(tokens.MemberID, unknownAccount)
 }
 
 func randomToken() string { return rand.Text() + rand.Text() }
