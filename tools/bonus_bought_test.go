@@ -115,21 +115,3 @@ func TestBonusOffersPreviouslyBoughtErrors(t *testing.T) {
 		t.Errorf("failing section: want error, got %s", text)
 	}
 }
-
-func TestBonusOffersAnnotations(t *testing.T) {
-	s, _ := fakeAHLists(t, bonusHandler())
-	a := s.GetTool("ah_get_bonus_offers").Tool.Annotations
-	for name, tc := range map[string]struct {
-		got  *bool
-		want bool
-	}{
-		"readOnly":    {a.ReadOnlyHint, true},
-		"destructive": {a.DestructiveHint, false},
-		"idempotent":  {a.IdempotentHint, true},
-		"openWorld":   {a.OpenWorldHint, true},
-	} {
-		if tc.got == nil || *tc.got != tc.want {
-			t.Errorf("%s hint: got %v, want %v", name, tc.got, tc.want)
-		}
-	}
-}

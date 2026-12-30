@@ -1,68 +1,10 @@
 package tools
 
 import (
-	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
-
-	appie "github.com/gwillem/appie-go"
-	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/mark3labs/mcp-go/server"
 )
-
-type recordedRequest struct {
-	Method, Path string
-	Body         string
-}
-
-// fakeAH serves canned AH API responses. handle returns the JSON response body.
-func fakeAH(t *testing.T, handle func(r recordedRequest) (int, string)) (*server.MCPServer, *[]recordedRequest) {
-	t.Helper()
-	var mu sync.Mutex
-	var reqs []recordedRequest
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		body, _ := io.ReadAll(r.Body)
-		rec := recordedRequest{r.Method, r.URL.Path, string(body)}
-		reqs = append(reqs, rec)
-		status, resp := handle(rec)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, resp)
-	}))
-	t.Cleanup(ts.Close)
-	client := appie.New(appie.WithBaseURL(ts.URL))
-	deps := Deps{
-		GetClient:       func() (*appie.Client, error) { return client, nil },
-		IsAuthenticated: func() bool { return true },
-		RefreshIfNeeded: func(context.Context) error { return nil },
-	}
-	s := server.NewMCPServer("test", "test")
-	Register(s, deps)
-	return s, &reqs
-}
-
-func callTool(t *testing.T, s *server.MCPServer, name string, args map[string]any) (string, bool) {
-	t.Helper()
-	tool := s.GetTool(name)
-	if tool == nil {
-		t.Fatalf("tool %s is not registered", name)
-	}
-	req := mcp.CallToolRequest{}
-	req.Params.Name = name
-	req.Params.Arguments = args
-	res, err := tool.Handler(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res.Content[0].(mcp.TextContent).Text, res.IsError
-}
 
 // What AH returns for the main shopping list: no type or originCode.
 const shoppingListJSON = `{"items":[

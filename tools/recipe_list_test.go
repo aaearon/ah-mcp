@@ -1,15 +1,10 @@
 package tools
 
 import (
-	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
-	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/server"
 )
 
@@ -33,32 +28,17 @@ const listSuggestionsJSON = `{"data":{"recipeProductSuggestionsV2":[
 
 func fakeRecipeList(t *testing.T, recipe, suggestions string) (*server.MCPServer, *[]recordedRequest) {
 	t.Helper()
-	var reqs []recordedRequest
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		rec := recordedRequest{r.Method, r.URL.Path, string(body)}
-		reqs = append(reqs, rec)
-		w.Header().Set("Content-Type", "application/json")
-		resp := `{}`
+	return fakeAH(t, func(r recordedRequest) (int, string) {
 		switch {
-		case strings.Contains(rec.Body, "recipeProductSuggestionsV2"):
-			resp = suggestions
-		case strings.Contains(rec.Body, "recipe(id:"):
-			resp = recipe
+		case strings.Contains(r.Body, "recipeProductSuggestionsV2"):
+			return 200, suggestions
+		case strings.Contains(r.Body, "recipe(id:"):
+			return 200, recipe
 		case r.Method == "GET":
-			resp = shoppingListJSON
+			return 200, shoppingListJSON
 		}
-		_, _ = io.WriteString(w, resp)
-	}))
-	t.Cleanup(ts.Close)
-	client := appie.New(appie.WithBaseURL(ts.URL))
-	s := server.NewMCPServer("test", "test")
-	Register(s, Deps{
-		GetClient:       func() (*appie.Client, error) { return client, nil },
-		IsAuthenticated: func() bool { return true },
-		RefreshIfNeeded: func(context.Context) error { return nil },
+		return 200, `{}`
 	})
-	return s, &reqs
 }
 
 func graphQLVariables(t *testing.T, r recordedRequest) string {
@@ -224,26 +204,6 @@ func TestAddRecipeToShoppingListErrors(t *testing.T) {
 		}
 		if len(*reqs) != tc.requests {
 			t.Errorf("%v: %d requests, want %d", tc.args, len(*reqs), tc.requests)
-		}
-	}
-}
-
-func TestRecipeToolAnnotations(t *testing.T) {
-	s, _ := fakeRecipeList(t, `{}`, `{}`)
-	for name, want := range map[string][4]bool{
-		"ah_search_recipes":              {true, false, true, true},
-		"ah_get_recipe":                  {true, false, true, true},
-		"ah_add_recipe_to_shopping_list": {false, false, false, true},
-	} {
-		tool := s.GetTool(name)
-		if tool == nil {
-			t.Fatalf("tool %s is not registered", name)
-		}
-		a := tool.Tool.Annotations
-		for i, hint := range []*bool{a.ReadOnlyHint, a.DestructiveHint, a.IdempotentHint, a.OpenWorldHint} {
-			if hint == nil || *hint != want[i] {
-				t.Errorf("%s: hint %d is %v, want %v", name, i, hint, want[i])
-			}
 		}
 	}
 }

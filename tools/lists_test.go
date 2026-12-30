@@ -1,48 +1,12 @@
 package tools
 
 import (
-	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
-	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/server"
 )
-
-// fakeAHLists is fakeAH for product and basket tools. Recorded paths include the query string.
-func fakeAHLists(t *testing.T, handle func(r recordedRequest) (int, string)) (*server.MCPServer, *[]recordedRequest) {
-	t.Helper()
-	GlobalCache.Invalidate("")
-	t.Cleanup(func() { GlobalCache.Invalidate("") })
-	var mu sync.Mutex
-	var reqs []recordedRequest
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		body, _ := io.ReadAll(r.Body)
-		rec := recordedRequest{r.Method, r.URL.RequestURI(), string(body)}
-		reqs = append(reqs, rec)
-		status, resp := handle(rec)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, resp)
-	}))
-	t.Cleanup(ts.Close)
-	client := appie.New(appie.WithBaseURL(ts.URL))
-	deps := Deps{
-		GetClient:       func() (*appie.Client, error) { return client, nil },
-		IsAuthenticated: func() bool { return true },
-		RefreshIfNeeded: func(context.Context) error { return nil },
-	}
-	s := server.NewMCPServer("test", "test")
-	Register(s, deps)
-	return s, &reqs
-}
 
 const bonusMetadataJSON = `{"periods":[
  {"bonusStartDate":"2000-01-03","bonusEndDate":"2098-12-31","tabs":[{"urlMetadataList":[

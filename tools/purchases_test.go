@@ -14,7 +14,7 @@ const purchasesJSON = `{"data":{"productSearch":{"products":[
 
 func TestPreviouslyBought(t *testing.T) {
 	var vars map[string]any
-	s := fakeGraphQL(t, RegisterPurchaseTools, func(r gqlRequest) string {
+	s := fakeGraphQL(t, func(r gqlRequest) string {
 		if !strings.Contains(r.Query, "previouslyBought: true") {
 			t.Errorf("query: %s", r.Query)
 		}
@@ -35,7 +35,7 @@ func TestPreviouslyBought(t *testing.T) {
 
 func TestPreviouslyBoughtParams(t *testing.T) {
 	var vars map[string]any
-	s := fakeGraphQL(t, RegisterPurchaseTools, func(r gqlRequest) string {
+	s := fakeGraphQL(t, func(r gqlRequest) string {
 		vars = r.Variables
 		return `{"data":{"productSearch":null}}`
 	})
@@ -58,7 +58,7 @@ func TestPreviouslyBoughtParams(t *testing.T) {
 }
 
 func TestPreviouslyBoughtGraphQLError(t *testing.T) {
-	s := fakeGraphQL(t, RegisterPurchaseTools, func(gqlRequest) string {
+	s := fakeGraphQL(t, func(gqlRequest) string {
 		return `{"errors":[{"message":"boom"}]}`
 	})
 	text, isErr := callTool(t, s, "ah_get_previously_bought", nil)

@@ -3,7 +3,7 @@
 Go MCP server for the Albert Heijn app API, on top of [appie-go](https://github.com/gwillem/appie-go) and [mcp-go](https://github.com/mark3labs/mcp-go).
 
 ```bash
-go vet ./... && go test -race ./...   # CI also checks gofmt, go mod tidy and govulncheck
+scripts/check.sh   # what CI runs: gofmt, go mod tidy, vet and race tests
 ```
 
 ## Layout
@@ -23,15 +23,15 @@ go vet ./... && go test -race ./...   # CI also checks gofmt, go mod tidy and go
 
 ## Adding or changing a tool
 
-- Register it with `addTool`, which checks the login, refreshes the token and passes the AH client.
-- Start the options with `readTool`, `addingTool` or `changingTool`. They set the hints that clients use to decide whether to ask the user. `TestToolAnnotations` lists every tool.
-- Declare real JSON types (`WithNumber`, `WithBoolean`, `WithArray`, `Enum`), but read them with `req.GetInt`, `req.GetBool`, `limitArg`, `listArg[T]` and `quantityItems`, because some clients send strings.
+- Register it with `addTool` in a `Register...` function that `Register` in `tools/tool.go` calls. `addTool` checks the login, refreshes the token and passes the AH client.
+- Start the options with `readTool`, `addingTool`, `switchingTool` or `changingTool`. They set the hints that clients use to decide whether to ask the user. `TestToolAnnotations` lists every tool.
+- Declare real JSON types (`WithNumber`, `WithBoolean`, `WithArray`, `Enum`), but read them with `req.GetInt`, `req.GetFloat`, `req.GetBool`, `limitArg`, `listArg[T]` and `quantityItems`, because some clients send strings.
 - Prefer a parameter on an existing tool to a new tool: overlapping tools make the model choose worse.
 - Tools that cannot be undone need `confirm="yes"` and say so.
 - An error says what to do next. Never report success that AH did not confirm.
 - In output `price` is the regular price and `bonus_price` the discounted one; see `tools/price.go`.
 - Return data with `jsonResult`. Never put a member's own data in `GlobalCache`: it is shared between accounts.
-- Update the tables in `README.md`.
+- Update the tables in `README.md`; `TestREADME` checks that they list every tool. Add a scenario to `TESTING.md` only for what needs a real account.
 
 ## Login state
 
@@ -50,4 +50,4 @@ go vet ./... && go test -race ./...   # CI also checks gofmt, go mod tidy and go
 
 ## Tests
 
-No test calls AH. Use a fake server with `appie.New(appie.WithBaseURL(...))`; see `tools/tools_test.go`. Try new calls by hand first, and copy the real response into the test.
+No test calls AH. Use `fakeAH` and `callTool` in `tools/fake_test.go`. Try new calls by hand first, and copy the real response into the test, without names, addresses and card numbers.

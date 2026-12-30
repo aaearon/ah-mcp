@@ -1,15 +1,9 @@
 package tools
 
 import (
-	"context"
-	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
-	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/server"
 )
 
@@ -21,23 +15,9 @@ type recipeRequest struct {
 func fakeRecipes(t *testing.T, resp string) (*server.MCPServer, *[]recipeRequest) {
 	t.Helper()
 	var reqs []recipeRequest
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req recipeRequest
-		body, _ := io.ReadAll(r.Body)
-		if err := json.Unmarshal(body, &req); err != nil {
-			t.Error(err)
-		}
-		reqs = append(reqs, req)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, resp)
-	}))
-	t.Cleanup(ts.Close)
-	client := appie.New(appie.WithBaseURL(ts.URL))
-	s := server.NewMCPServer("test", "test")
-	Register(s, Deps{
-		GetClient:       func() (*appie.Client, error) { return client, nil },
-		IsAuthenticated: func() bool { return true },
-		RefreshIfNeeded: func(context.Context) error { return nil },
+	s, _ := fakeAH(t, func(r recordedRequest) (int, string) {
+		reqs = append(reqs, decode[recipeRequest](t, r.Body))
+		return 200, resp
 	})
 	return s, &reqs
 }

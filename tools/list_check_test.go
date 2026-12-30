@@ -206,22 +206,6 @@ func TestGetShoppingListOutput(t *testing.T) {
 
 func TestShoppingListToolSchemas(t *testing.T) {
 	s, _ := fakeAH(t, shoppingListHandler)
-	for tool, want := range map[string][4]bool{ // read-only, destructive, idempotent, open world
-		checkTool:              {false, false, true, true},
-		removeTool:             {false, true, true, true},
-		"ah_get_shopping_list": {true, false, true, true},
-	} {
-		st := s.GetTool(tool)
-		if st == nil {
-			t.Fatalf("tool %s is not registered", tool)
-		}
-		a := st.Tool.Annotations
-		for i, hint := range []*bool{a.ReadOnlyHint, a.DestructiveHint, a.IdempotentHint, a.OpenWorldHint} {
-			if hint == nil || *hint != want[i] {
-				t.Errorf("%s: hint %d is %v, want %v", tool, i, hint, want[i])
-			}
-		}
-	}
 	schema, err := json.Marshal(s.GetTool(checkTool).Tool.InputSchema.Properties)
 	if err != nil {
 		t.Fatal(err)

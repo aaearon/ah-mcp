@@ -182,12 +182,14 @@ type Server struct {
 	Config
 	webhooks *webhooks
 	streams  atomic.Int32
+	// minHeartbeat is the constant, except in tests.
+	minHeartbeat time.Duration
 }
 
 // NewServer returns a server that continues the webhook subscriptions in
 // cfg.WebhookFile, if there are any.
 func NewServer(cfg Config) *Server {
-	s := &Server{Config: cfg}
+	s := &Server{Config: cfg, minHeartbeat: minHeartbeat}
 	if cfg.Webhooks {
 		s.webhooks = newWebhooks(s)
 		s.webhooks.resume()
@@ -477,7 +479,7 @@ func (s *Server) stream(ctx context.Context, id, raw json.RawMessage, send func(
 	}
 	heartbeat := defaultHeartbeat
 	if p.HeartbeatMs != nil {
-		heartbeat = clampMs(*p.HeartbeatMs, minHeartbeat, maxHeartbeat)
+		heartbeat = clampMs(*p.HeartbeatMs, s.minHeartbeat, maxHeartbeat)
 	}
 	b, e := s.check(ctx, sub, p.Cursor, p.MaxAgeMs)
 	if e != nil {

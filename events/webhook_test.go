@@ -15,8 +15,6 @@ import (
 
 // TestDialects subscribes two clients, one of each dialect, to the same events.
 func TestDialects(t *testing.T) {
-	s, src := testServer(t, withWebhooks)
-	url := httpServer(t, s)
 	for _, tc := range []struct {
 		dialect Dialect
 		codes   map[string]int
@@ -25,7 +23,10 @@ func TestDialects(t *testing.T) {
 		{OpenAI, map[string]int{"callback": -32015, "event": -32011, "mode": -32014, "limit": -32013, "forbidden": -32012, "params": -32602}},
 	} {
 		t.Run("dialect "+string(tc.dialect), func(t *testing.T) {
-			src.set(func(s *source) { s.n, s.err, s.account = 0, nil, "me" })
+			// Its own server: that remembers which callback URLs are verified, and a
+			// receiver can get the port of an earlier one.
+			s, src := testServer(t, withWebhooks)
+			url := httpServer(t, s)
 			r := newReceiver(t, s)
 			call := func(method, params string) message {
 				t.Helper()

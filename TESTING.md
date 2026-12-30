@@ -1,6 +1,6 @@
 # ah-mcp Manual Testing Scenarios
 
-Covers the MCP tools in a logical order. Automated tests: `go test -race ./...`. Run these from any MCP client (Claude Desktop recommended).
+What only a real AH account can show; `scripts/check.sh` runs the automated tests. Run these from any MCP client (Claude Desktop recommended).
 Each scenario shows the prompt to use and what a passing result looks like.
 
 > **Testing status (v1.0.0):** Tested with **Claude Desktop** in **stdio mode** only.
@@ -326,7 +326,7 @@ Expect: "Order <id> is now unlocked (REOPENED)."
 Step B — Update items:
 Prompt: "Add product <id> quantity 2 to the reopened order"
 Tool:   ah_update_cart_items  items=[{"product_id":<id>,"quantity":2}]
-Expect: "Order updated: 1 item(s) added/changed, 0 item(s) removed."
+Expect: "Cart updated: 1 product(s) set. Total: €… This is a reopened order: confirm it in the AH app …"
 
 Step C — Keep or discard:
 Keep:    confirm the order in the AH app; ah_get_order_details then shows the change
@@ -374,9 +374,15 @@ Tool:   ah_login (two calls, same as section 1)
 Expect: URL → browser login → "Login successful! Connected as <Name>."
 ```
 
+### 10.3 Another account (AH_ACCOUNT_EMAIL is set)
+```
+Do:     Log in with an AH account that has another email address
+Expect: "This server is tied to another Albert Heijn account", and your own login still works
+```
+
 ---
 
-## 11. New tools (smoke tests)
+## 11. Other tools (smoke tests)
 
 > Requires authenticated session. Run after `ah_login`.
 
@@ -437,7 +443,7 @@ Expect: errResult "list_id is required"
 ### 11.5 Recipes, delivery slots and previously bought
 ```
 Prompt: "Find a recipe with chicken and put the ingredients on my shopping list"
-Tools:  ah_search_recipes, ah_get_recipe, ah_search_products, ah_add_to_shopping_list
+Tools:  ah_search_recipes, ah_add_recipe_to_shopping_list
 
 Prompt: "When can AH deliver tomorrow?"
 Tool:   ah_get_delivery_slots date=<tomorrow>
@@ -445,6 +451,18 @@ Expect: Slots in Dutch time for your own address, with prices.
 
 Prompt: "Which cheese have I bought before?"
 Tool:   ah_get_previously_bought query=kaas
+
+Prompt: "Does anything at AH need my attention?"
+Tool:   ah_get_overview
+Expect: The same orders, deadlines and Bonus Box activations as in the AH app.
+
+Prompt: "Tick the milk off my list"
+Tool:   ah_check_shopping_list_items
+Expect: It is ticked off in the AH app too.
+
+Prompt: "Put my favourite list <name> in the cart"
+Tool:   ah_favorite_list_to_order list_id="<id>"
+Expect: "Cart updated: …", and the products in the cart of the AH app.
 ```
 
 ---

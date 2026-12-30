@@ -91,6 +91,7 @@ Requires Go 1.27.5+ (an older Go toolchain downloads it automatically).
 | `AH_MCP_BASE_URL` | `http://localhost:3000` | Public base URL advertised to MCP clients. **Must be set for remote deployments** — otherwise clients receive a `localhost` URL they cannot reach. Example: `https://myserver.example.com` |
 | `AH_TOKENS_PATH` | `~/.config/ah-mcp/tokens.json` | Override the XDG token storage path. Directory is created automatically (mode `0700`). File is written with mode `0600`. |
 | `AH_ACCOUNT_EMAIL` | *(unset)* | Allow only the AH account with this email address to log in. Recommended for every public server: without it, anyone who knows the address can replace your login with theirs. |
+| `AH_LOG_FILE` | *(unset)* | Also write the log, which goes to stderr, to this file. |
 | `AH_REMOTE` | `false` | Set to `true` to enable remote mode (same as `--remote` flag). Disables automatic browser opening on login. |
 | `AH_MCP_TOKEN` | *(unset)* | Secret token required to access the HTTP server (`sse` and `streamable-http`), and to offer [events](#events) by webhook. When set, all requests must supply it via `Authorization: Bearer <token>` header or `?token=<token>` query parameter. Optional on a public `streamable-http` server, where clients can [connect with OAuth](#connect-with-oauth); strongly recommended for a public `sse` server. |
 

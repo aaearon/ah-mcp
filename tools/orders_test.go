@@ -1,61 +1,14 @@
 package tools
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
-	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	appie "github.com/gwillem/appie-go"
-	"github.com/mark3labs/mcp-go/server"
 )
-
-// recordingServer is a fake AH API that is safe for concurrent requests.
-func recordingServer(t *testing.T, handle func(r recordedRequest) (int, string)) (*httptest.Server, func() []recordedRequest) {
-	t.Helper()
-	var mu sync.Mutex
-	var reqs []recordedRequest
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		rec := recordedRequest{r.Method, r.URL.Path, string(body)}
-		mu.Lock()
-		reqs = append(reqs, rec)
-		mu.Unlock()
-		status, resp := handle(rec)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, resp)
-	}))
-	t.Cleanup(ts.Close)
-	return ts, func() []recordedRequest {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(reqs)
-	}
-}
-
-// ordersAH is like fakeAH but safe for tools that send requests concurrently.
-func ordersAH(t *testing.T, handle func(r recordedRequest) (int, string)) (*server.MCPServer, func() []recordedRequest) {
-	t.Helper()
-	ts, reqs := recordingServer(t, handle)
-	client := appie.New(appie.WithBaseURL(ts.URL))
-	s := server.NewMCPServer("test", "test")
-	Register(s, Deps{
-		GetClient:       func() (*appie.Client, error) { return client, nil },
-		IsAuthenticated: func() bool { return true },
-		RefreshIfNeeded: func(context.Context) error { return nil },
-	})
-	return s, reqs
-}
 
 func gqlVars(r recordedRequest) (v struct {
 	Status  string `json:"status"`
@@ -124,7 +77,7 @@ func TestPastOrdersNone(t *testing.T) {
 }
 
 func TestFrequentItems(t *testing.T) {
-	day := func(offset int) string { return time.Now().AddDate(0, 0, offset).Format(time.DateOnly) }
+	day := func(offset int) string { return dutchDate(time.Now().AddDate(0, 0, offset)) }
 	var inFlight, peak atomic.Int32
 	s, reqs := ordersAH(t, func(r recordedRequest) (int, string) {
 		if strings.Contains(r.Path, "details-grouped-by-taxonomy") {
@@ -363,6 +316,26 @@ func TestUpdateOrderItemsVerifies(t *testing.T) {
 			if strings.Contains(text, a) {
 				t.Errorf("%s: %q should not mention %q", tc.name, text, a)
 			}
+		}
+	}
+}
+
+func TestReopenAndRevertOrder(t *testing.T) {
+	for tool, field := range map[string]string{"ah_reopen_order": "orderReopen", "ah_revert_order": "orderRevert"} {
+		answer := `{"data":{"` + field + `":{"status":"SUCCESS"}}}`
+		s, reqs := fakeAH(t, func(recordedRequest) (int, string) { return 200, answer })
+		if text, isErr := callTool(t, s, tool, map[string]any{}); !isErr || len(*reqs) != 0 {
+			t.Errorf("%s without an order: %d requests, %q", tool, len(*reqs), text)
+		}
+		if text, isErr := callTool(t, s, tool, map[string]any{"order_id": 7}); isErr || !strings.Contains(text, "7") {
+			t.Errorf("%s: got %q", tool, text)
+		}
+		if r := (*reqs)[0]; len(*reqs) != 1 || !strings.Contains(r.Body, field+"(id: $id)") || !strings.Contains(r.Body, `"id":7`) {
+			t.Errorf("%s sent %+v", tool, *reqs)
+		}
+		answer = `{"data":{"` + field + `":{"status":"FAILED","errorMessage":"too late"}}}`
+		if text, isErr := callTool(t, s, tool, map[string]any{"order_id": 7}); !isErr || !strings.Contains(text, "too late") {
+			t.Errorf("%s refused by AH: got %q", tool, text)
 		}
 	}
 }

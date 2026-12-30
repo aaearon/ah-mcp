@@ -1,16 +1,11 @@
 package tools
 
 import (
-	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 
-	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/server"
 )
 
@@ -19,25 +14,9 @@ type gqlRequest struct {
 	Variables map[string]any `json:"variables"`
 }
 
-func fakeGraphQL(t *testing.T, register func(*server.MCPServer, Deps), handle func(gqlRequest) string) *server.MCPServer {
+func fakeGraphQL(t *testing.T, handle func(gqlRequest) string) *server.MCPServer {
 	t.Helper()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var req gqlRequest
-		if err := json.Unmarshal(body, &req); err != nil {
-			t.Errorf("bad request body %q: %v", body, err)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, handle(req))
-	}))
-	t.Cleanup(ts.Close)
-	client := appie.New(appie.WithBaseURL(ts.URL))
-	s := server.NewMCPServer("test", "test")
-	register(s, Deps{
-		GetClient:       func() (*appie.Client, error) { return client, nil },
-		IsAuthenticated: func() bool { return true },
-		RefreshIfNeeded: func(context.Context) error { return nil },
-	})
+	s, _ := fakeAH(t, func(r recordedRequest) (int, string) { return 200, handle(decode[gqlRequest](t, r.Body)) })
 	return s
 }
 
@@ -45,7 +24,7 @@ const memberAddressJSON = `{"street":"Dorpsstraat","houseNumber":12,"postalCode"
 
 func deliveryServer(t *testing.T, address, slots string, vars *map[string]any) *server.MCPServer {
 	t.Helper()
-	return fakeGraphQL(t, RegisterDeliveryTools, func(r gqlRequest) string {
+	return fakeGraphQL(t, func(r gqlRequest) string {
 		if strings.Contains(r.Query, "orderDeliverySlots") {
 			if vars != nil {
 				*vars = r.Variables

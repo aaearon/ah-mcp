@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	appie "github.com/gwillem/appie-go"
 )
 
 // fakeShop is a fake AH account with online orders and in-store receipts.
@@ -146,8 +144,7 @@ var testToday = time.Date(2026, 12, 30, 15, 0, 0, 0, time.UTC)
 // collect runs the fetching and counting against f as of testToday.
 func collect(t *testing.T, f *fakeShop, p frequentParams) (*frequentResult, []recordedRequest, error) {
 	t.Helper()
-	ts, reqs := recordingServer(t, f.handle)
-	client := appie.New(appie.WithBaseURL(ts.URL))
+	client, reqs := recordingClient(t, f.handle)
 	res, err := collectFrequentItems(context.Background(), client, p, testToday)
 	return res, reqs(), err
 }
@@ -376,18 +373,6 @@ func TestFrequentArguments(t *testing.T) {
 func TestFrequentToolDefinition(t *testing.T) {
 	s, _ := ordersAH(t, (&fakeShop{}).handle)
 	tool := s.GetTool("ah_get_frequent_items").Tool
-	a := tool.Annotations
-	for name, h := range map[string]struct {
-		got  *bool
-		want bool
-	}{
-		"readOnly": {a.ReadOnlyHint, true}, "destructive": {a.DestructiveHint, false},
-		"idempotent": {a.IdempotentHint, true}, "openWorld": {a.OpenWorldHint, true},
-	} {
-		if h.got == nil || *h.got != h.want {
-			t.Errorf("%s hint: got %v, want %v", name, h.got, h.want)
-		}
-	}
 	for _, p := range []string{"months", "min_count", "limit"} {
 		if m, ok := tool.InputSchema.Properties[p].(map[string]any); !ok || m["type"] != "integer" {
 			t.Errorf("%s: %v", p, tool.InputSchema.Properties[p])
@@ -398,14 +383,6 @@ func TestFrequentToolDefinition(t *testing.T) {
 	}
 	if m, ok := tool.InputSchema.Properties["due_only"].(map[string]any); !ok || m["type"] != "boolean" || m["default"] != false {
 		t.Errorf("due_only: %v", tool.InputSchema.Properties["due_only"])
-	}
-	for _, s := range []string{"due=true", "estimate", "not stock", "3 times"} {
-		if !strings.Contains(tool.Description, s) {
-			t.Errorf("description lacks %q", s)
-		}
-	}
-	if _, ok := tool.InputSchema.Properties["min_order_count"]; ok {
-		t.Error("min_order_count still declared")
 	}
 }
 

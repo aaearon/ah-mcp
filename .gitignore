@@ -1,6 +1,7 @@
 # Secrets and tokens — never commit these
 .env
 *.json
+!**/testdata/*.json
 
 # Compiled binaries
 ah-mcp

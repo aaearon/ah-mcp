@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -75,6 +77,27 @@ func TestToolTexts(t *testing.T) {
 			if strings.HasPrefix(word, "ah_") && tools[word] == nil {
 				t.Errorf("%s mentions %s, which does not exist", where, word)
 			}
+		}
+	}
+}
+
+// TestREADME checks that the tables in the README list every tool.
+func TestREADME(t *testing.T) {
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := allTools(t)
+	listed := map[string]bool{}
+	for _, m := range regexp.MustCompile("(?m)^\\| `(ah_\\w+)` \\|").FindAllSubmatch(readme, -1) {
+		listed[string(m[1])] = true
+		if tools[string(m[1])] == nil {
+			t.Errorf("README.md lists %s, which does not exist", m[1])
+		}
+	}
+	for name := range tools {
+		if !listed[name] {
+			t.Errorf("README.md does not list %s", name)
 		}
 	}
 }

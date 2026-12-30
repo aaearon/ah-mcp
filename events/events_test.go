@@ -365,6 +365,7 @@ func TestStreamHeartbeatAndLimit(t *testing.T) {
 	s, _ := testServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	s.minHeartbeat = 50 * time.Millisecond
 	s.streams.Store(maxStreams)
 	raw := json.RawMessage(`{"name":"test.counted","heartbeatMs":1}`)
 	if e := s.stream(ctx, json.RawMessage("1"), raw, nil); e == nil || e.Code != codeResourceExhausted {
@@ -375,12 +376,12 @@ func TestStreamHeartbeatAndLimit(t *testing.T) {
 	e := s.stream(ctx, json.RawMessage("1"), raw, func(v any) error {
 		n := v.(notification)
 		if n.Method == "notifications/events/active" {
-			if got := n.Params.(map[string]any)["heartbeatMs"]; got != minHeartbeat.Milliseconds() {
+			if got := n.Params.(map[string]any)["heartbeatMs"]; got != s.minHeartbeat.Milliseconds() {
 				t.Errorf("granted %v", got)
 			}
 		}
 		if n.Method == "notifications/events/heartbeat" {
-			if d := time.Since(start); d < minHeartbeat || n.Params.(map[string]any)["cursor"] == "" {
+			if d := time.Since(start); d < s.minHeartbeat || n.Params.(map[string]any)["cursor"] == "" {
 				t.Errorf("heartbeat after %v: %+v", d, n)
 			}
 			return io.ErrClosedPipe // the client is gone
