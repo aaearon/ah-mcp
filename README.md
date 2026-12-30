@@ -323,12 +323,17 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 
 The server implements the [MCP Events extension](https://modelcontextprotocol.io/extensions/events/overview) (`io.modelcontextprotocol/events`, Beta), so a client that supports it can start working when something happens at AH. Other clients see no difference.
 
-| Event | Arguments | Fires when | Checked every |
-|---|---|---|---|
-| `bonus.week_published` | – | The offers of a new bonus week are published | 30 min |
-| `product.bonus_started` | `product_ids` (1–20) | One of the products goes on bonus, or its deal changes | 15 min |
-| `order.status_changed` | – | An online order is placed or changes status | 5 min |
-| `receipt.created` | – | A new in-store receipt is available | 10 min |
+| Event | Arguments | Fires when |
+|---|---|---|
+| `bonus.week_published` | – | The offers of a new bonus week are published |
+| `bonus_box.published` | – | Your Bonus Box of a new week has offers to choose from |
+| `product.bonus_started` | `product_ids` (1–20) | One of the products goes on bonus, or its deal changes |
+| `order.closing_soon` | `hours_before` (default 4) | The deadline for changing an order is near |
+| `order.status_changed` | `statuses` (optional) | An online order is placed or changes status |
+| `delivery_slot.available` | `date`, optional `from` and `to` | A delivery slot on that day frees up |
+| `receipt.created` | – | A new in-store receipt is available |
+
+Every event can start work by an agent while you are away. So there are only events that ask for a decision or have a deadline, and not for every change of a price or a list. Orders are checked every few minutes while there is one; the rest every 10 minutes to an hour.
 
 | Delivery | Available on | Notes |
 |---|---|---|
