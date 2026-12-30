@@ -28,6 +28,7 @@ type fixture struct {
 	h        http.Handler
 	account  string
 	complete func() string
+	host     string // ClientHost of the last request to the MCP endpoint
 }
 
 func newFixture(t *testing.T, statePath string) *fixture {
@@ -44,7 +45,10 @@ func newFixture(t *testing.T, statePath string) *fixture {
 		t.Fatal(err)
 	}
 	f.s = s
-	f.h = s.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }), http.NotFoundHandler())
+	f.h = s.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.host = ClientHost(r.Context())
+		w.WriteHeader(http.StatusTeapot)
+	}), http.NotFoundHandler())
 	return f
 }
 
@@ -193,6 +197,29 @@ func TestGuard(t *testing.T) {
 	}
 	if got := f.mcp("static"); got != 418 {
 		t.Errorf("static token after the AH login ended: got %d", got)
+	}
+}
+
+func TestClientHost(t *testing.T) {
+	f := newFixture(t, filepath.Join(t.TempDir(), "s"))
+	for uri, want := range map[string]string{
+		"https://chatgpt.com/connector/oauth/x": "chatgpt.com", callback: "claude.ai", "http://localhost:1/callback": "localhost",
+	} {
+		v := f.request(uri)
+		if f.mcp(f.token(codeGrant(v, f.connect(v))).Access); f.host != want {
+			t.Errorf("%s: got host %q", uri, f.host)
+		}
+	}
+	if f.mcp("static"); f.host != "" {
+		t.Errorf("static token: got host %q", f.host)
+	}
+	w := f.do("POST", "/register", `{"redirect_uris":["https://chatgpt.com/connector/oauth/x","`+callback+`"]}`)
+	var client struct {
+		ID string `json:"client_id"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &client)
+	if host := f.s.clientHost(client.ID); host != "" {
+		t.Errorf("client of two hosts: got %q", host)
 	}
 }
 
