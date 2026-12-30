@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -188,13 +189,14 @@ func mixedShop() *fakeShop {
 
 func TestFrequentCombinesBothSources(t *testing.T) {
 	res, reqs := mustCollect(t, mixedShop(), defaultParams())
+	notDue := false
 	want := []frequentProduct{
-		{ProductName: "P30", ProductID: 30, Count: 3, OnlineCount: 2, InStoreCount: 1, LastBoughtDate: "2027-01-02"},
-		{ProductName: "AH Brood", ProductID: 40, Count: 2, InStoreCount: 2, LastBoughtDate: "2026-12-20"},
-		{ProductName: "Ah Blad Ruco", Count: 2, InStoreCount: 2, LastBoughtDate: "2026-12-20"},
-		{ProductName: "P20", ProductID: 20, Count: 1, OnlineCount: 1, LastBoughtDate: "2026-12-01"},
+		{ProductName: "P30", ProductID: 30, Count: 3, OnlineCount: 2, InStoreCount: 1, LastBoughtDate: "2027-01-02", IntervalDays: 16, Due: &notDue},
+		{ProductName: "AH Brood", ProductID: 40, Count: 2, InStoreCount: 2, LastBoughtDate: "2026-12-20", DaysSinceLast: 10},
+		{ProductName: "Ah Blad Ruco", Count: 2, InStoreCount: 2, LastBoughtDate: "2026-12-20", DaysSinceLast: 10},
+		{ProductName: "P20", ProductID: 20, Count: 1, OnlineCount: 1, LastBoughtDate: "2026-12-01", DaysSinceLast: 29},
 	}
-	if !slices.Equal(res.Products, want) {
+	if !reflect.DeepEqual(res.Products, want) {
 		t.Errorf("got %+v\nwant %+v", res.Products, want)
 	}
 	if res.FromDate != "2026-09-30" || res.OnlineOrders != 2 || res.StoreReceipts != 2 || len(res.Warnings) != 0 {
@@ -394,7 +396,132 @@ func TestFrequentToolDefinition(t *testing.T) {
 	if m, ok := tool.InputSchema.Properties["source"].(map[string]any); !ok || m["enum"] == nil {
 		t.Errorf("source: %v", tool.InputSchema.Properties["source"])
 	}
+	if m, ok := tool.InputSchema.Properties["due_only"].(map[string]any); !ok || m["type"] != "boolean" || m["default"] != false {
+		t.Errorf("due_only: %v", tool.InputSchema.Properties["due_only"])
+	}
+	for _, s := range []string{"due=true", "estimate", "not stock", "3 times"} {
+		if !strings.Contains(tool.Description, s) {
+			t.Errorf("description lacks %q", s)
+		}
+	}
 	if _, ok := tool.InputSchema.Properties["min_order_count"]; ok {
 		t.Error("min_order_count still declared")
+	}
+}
+
+func TestCadence(t *testing.T) {
+	const today = "2026-12-30"
+	for name, tc := range map[string]struct {
+		dates           []string
+		interval, since int
+		due             bool
+	}{
+		"one date":             {[]string{"2026-12-20"}, 0, 10, false},
+		"two dates":            {[]string{"2026-12-10", "2026-12-20"}, 0, 10, false},
+		"same day duplicates":  {[]string{"2026-12-10", "2026-12-20", "2026-12-20", "2026-12-10"}, 0, 10, false},
+		"duplicates ignored":   {[]string{"2026-12-01", "2026-12-11", "2026-12-11", "2026-12-21"}, 10, 9, false},
+		"even number of gaps":  {[]string{"2026-12-01", "2026-12-05", "2026-12-15"}, 7, 15, true},
+		"half rounds up":       {[]string{"2026-12-01", "2026-12-05", "2026-12-10"}, 5, 20, false},
+		"odd number of gaps":   {[]string{"2026-11-01", "2026-11-03", "2026-11-13", "2026-12-23"}, 10, 7, false},
+		"unsorted":             {[]string{"2026-12-23", "2026-11-03", "2026-12-03", "2026-11-13"}, 20, 7, false},
+		"future date":          {[]string{"2026-12-13", "2026-12-23", "2027-01-02"}, 10, 0, false},
+		"today":                {[]string{"2026-12-28", "2026-12-29", "2026-12-30"}, 1, 0, false},
+		"one day short":        {[]string{"2026-12-01", "2026-12-11", "2026-12-21"}, 10, 9, false},
+		"exactly the interval": {[]string{"2026-11-30", "2026-12-10", "2026-12-20"}, 10, 10, true},
+		"three intervals":      {[]string{"2026-11-10", "2026-11-20", "2026-11-30"}, 10, 30, true},
+		"over three intervals": {[]string{"2026-11-09", "2026-11-19", "2026-11-29"}, 10, 31, false},
+		"across a DST change":  {[]string{"2026-03-28", "2026-03-29", "2026-03-30"}, 1, 275, false},
+	} {
+		dates := slices.Clone(tc.dates)
+		interval, since, due := cadence(dates, today)
+		if interval != tc.interval || since != tc.since || due != tc.due {
+			t.Errorf("%s: got %d, %d, %v, want %d, %d, %v", name, interval, since, due, tc.interval, tc.since, tc.due)
+		}
+		if !slices.Equal(dates, tc.dates) {
+			t.Errorf("%s: input changed to %v", name, dates)
+		}
+	}
+}
+
+// dueShop has a receipt for every product on each of the days ago it was bought.
+func dueShop(today time.Time, bought map[string][]int) *fakeShop {
+	f := &fakeShop{}
+	for name, days := range bought {
+		for _, d := range days {
+			date := today.AddDate(0, 0, -d).Format(time.DateOnly)
+			f.receipts = append(f.receipts, fakeReceipt{id: fmt.Sprintf("r%d", len(f.receipts)), date: date, lines: []fakeLine{{0, name}}})
+		}
+	}
+	slices.SortStableFunc(f.receipts, func(a, b fakeReceipt) int { return strings.Compare(b.date, a.date) })
+	return f
+}
+
+func TestFrequentDueOnly(t *testing.T) {
+	f := dueShop(time.Now().In(amsterdam()), map[string][]int{
+		"LATE":    {40, 30, 20},         // 2 times its interval
+		"ON TIME": {30, 20, 10},         // 1 time
+		"ALSO":    {15, 10, 5},          // 1 time
+		"EARLY":   {25, 15, 5},          // not due
+		"STOPPED": {64, 54, 44},         // over 3 times
+		"UNKNOWN": {50, 40},             // too few dates
+		"OFTEN":   {24, 22, 20, 18, 6},  // 3 times, 5 purchases
+		"RARELY":  {80, 60, 40, 30, 30}, // min_count counts receipts
+	})
+	s, _ := ordersAH(t, f.handle)
+	names := func(args map[string]any) (out []string) {
+		text, isErr := callTool(t, s, "ah_get_frequent_items", args)
+		if isErr {
+			t.Fatal(text)
+		}
+		for _, p := range decode[frequentResult](t, text).Products {
+			out = append(out, p.ProductName)
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		args map[string]any
+		want []string
+	}{
+		"due only":        {map[string]any{"due_only": true}, []string{"OFTEN", "LATE", "RARELY", "ALSO", "ON TIME"}},
+		"string":          {map[string]any{"due_only": "true"}, []string{"OFTEN", "LATE", "RARELY", "ALSO", "ON TIME"}},
+		"limit after":     {map[string]any{"due_only": true, "limit": 2}, []string{"OFTEN", "LATE"}},
+		"min_count first": {map[string]any{"due_only": true, "min_count": 4}, []string{"OFTEN", "RARELY"}},
+	} {
+		if got := names(tc.args); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+	want := []string{"OFTEN", "RARELY", "ALSO", "EARLY", "ON TIME", "LATE", "STOPPED"}
+	if got := names(map[string]any{"due_only": false}); !slices.Equal(got, want) {
+		t.Errorf("without due_only: got %v, want %v", got, want)
+	}
+}
+
+func TestFrequentDueOnlyOrderAfterNameLookup(t *testing.T) {
+	f := &fakeShop{pos: map[int]int{111: 1, 222: 2}, titles: map[int]string{1: "Zout", 2: "Appel"}}
+	for i, date := range []string{"2026-12-20", "2026-12-10", "2026-11-30"} {
+		f.receipts = append(f.receipts, fakeReceipt{id: fmt.Sprintf("r%d", i), date: date, lines: []fakeLine{{111, "A"}, {222, "B"}}})
+	}
+	p := defaultParams()
+	p.dueOnly = true
+	res, _ := mustCollect(t, f, p)
+	if len(res.Products) != 2 || res.Products[0].ProductName != "Appel" {
+		t.Errorf("got %+v", res.Products)
+	}
+}
+
+func TestFrequentCadenceFields(t *testing.T) {
+	f := dueShop(testToday, map[string][]int{"KNOWN": {15, 10, 5}, "UNKNOWN": {5, 5}})
+	res, _ := mustCollect(t, f, defaultParams())
+	got := map[string]string{}
+	for _, p := range res.Products {
+		b, _ := json.Marshal(p)
+		got[p.ProductName] = string(b)
+	}
+	if !strings.Contains(got["KNOWN"], `"interval_days":5,"days_since_last":5,"due":true`) {
+		t.Errorf("known: %s", got["KNOWN"])
+	}
+	if s := got["UNKNOWN"]; strings.Contains(s, "interval_days") || strings.Contains(s, `"due"`) || !strings.Contains(s, `"days_since_last":5`) {
+		t.Errorf("unknown: %s", s)
 	}
 }
