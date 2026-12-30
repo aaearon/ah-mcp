@@ -7,6 +7,8 @@ import (
 	"maps"
 	"os"
 	"time"
+
+	"github.com/aaearon/ah-mcp/internal/atomicfile"
 )
 
 // record is the part of a webhook subscription that survives a restart.
@@ -43,10 +45,7 @@ func (h *webhooks) save() {
 	}
 	data, err := json.Marshal(state)
 	if err == nil {
-		err = os.WriteFile(path+".tmp", data, 0o600)
-	}
-	if err == nil {
-		err = os.Rename(path+".tmp", path)
+		err = atomicfile.Write(path, data)
 	}
 	if err != nil {
 		h.s.Logf("cannot store the webhook subscriptions: %v", err)

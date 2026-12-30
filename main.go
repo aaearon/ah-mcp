@@ -1,26 +1,22 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"flag"
 	"fmt"
-	"net"
 	"net/http"
-	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aaearon/ah-mcp/events"
 	"github.com/aaearon/ah-mcp/icon"
 	"github.com/aaearon/ah-mcp/oauth"
 	"github.com/aaearon/ah-mcp/tools"
+	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/server"
 )
 
@@ -72,10 +68,7 @@ func main() {
 	mcpPort := envIntOr("AH_MCP_PORT", defaultMCPPort)
 	tokensPath := TokensPath()
 
-	// Ensure token directory exists with secure permissions.
-	if err := ensureTokenDir(tokensPath); err != nil {
-		fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] Warning: could not create token directory: %v\n", err)
-	}
+	owner := strings.TrimSpace(os.Getenv("AH_ACCOUNT_EMAIL"))
 
 	// Build MCP server.
 	opts := []server.ServerOption{server.WithLogging(), server.WithRecovery(), server.WithInstructions(tools.Instructions), server.WithIcons(icon.Icon())}
@@ -90,28 +83,24 @@ func main() {
 	if useOAuth {
 		callbackHost, callbackPort = baseURL, 0
 	}
-	relay := newLoginRelay(callbackHost, callbackPort, acceptLogin(tokensPath))
+	relay := newLoginRelay(callbackHost, callbackPort, acceptLogin(tokensPath, owner))
 
 	// Build dependency bundle.
 	deps := tools.Deps{
-		TokensPath:    tokensPath,
-		CallbackHost:  callbackHost,
-		CallbackPort:  callbackPort,
 		RemoteMode:    *remote,
 		ServerVersion: version,
 		AppieVersion:  appieVersion(),
-		GetClient:     GetClient,
-		ReloadClient:  ReloadClient,
+		GetClient:     func() (*appie.Client, error) { return GetClient(tokensPath) },
+		Logout:        func() error { return logout(tokensPath) },
 		IsAuthenticated: func() bool {
 			return IsAuthenticated(tokensPath)
 		},
-		StartOAuthFlow: func(ctx context.Context) (string, <-chan error, error) {
+		StartOAuthFlow: func() (string, <-chan error, error) {
 			return relay.begin(nil)
 		},
 		RefreshIfNeeded: func(ctx context.Context) error {
 			return RefreshIfNeeded(ctx, tokensPath)
 		},
-		Server: s,
 	}
 
 	// Register all tools.
@@ -125,6 +114,11 @@ func main() {
 	}
 
 	ctx := context.Background()
+	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	if err := enforceOwner(checkCtx, tokensPath, owner); err != nil {
+		tools.LogWarn("login", "stored login: %v", err)
+	}
+	cancel()
 	appieVer := appieVersion()
 
 	switch *transport {
@@ -144,7 +138,7 @@ func main() {
 		sseSrv := server.NewSSEServer(s, server.WithBaseURL(baseURL), server.WithKeepAlive(true), server.WithKeepAliveInterval(5*time.Second))
 		var handler http.Handler = sseSrv
 		if mcpToken != "" {
-			handler = tokenAuthMiddleware(mcpToken, sseSrv)
+			handler = requireTokenSSE(mcpToken, sseSrv)
 		}
 		httpServer := &http.Server{Addr: addr, Handler: handler}
 		if err := httpServer.ListenAndServe(); err != nil {
@@ -154,23 +148,23 @@ func main() {
 	case "streamable-http":
 		addr := fmt.Sprintf(":%d", mcpPort)
 		mcpToken := os.Getenv("AH_MCP_TOKEN")
-		fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] Starting Streamable HTTP server on %s (version: %s, appie-go: %s, base URL: %s, token auth: %v, OAuth: %v)\n",
-			addr, version, appieVer, baseURL, mcpToken != "", useOAuth)
+		fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] Starting Streamable HTTP server on %s (version: %s, appie-go: %s, base URL: %s, token auth: %v, OAuth: %v, one account: %v)\n",
+			addr, version, appieVer, baseURL, mcpToken != "", useOAuth, owner != "")
 		httpSrv := server.NewStreamableHTTPServer(s,
 			server.WithEndpointPath("/mcp"),
 			server.WithHeartbeatInterval(5*time.Second),
 			server.WithDisableLocalhostProtection(true), // rebindingGuard covers events/* too
 		)
 		eventsConfig.Webhooks = mcpToken != "" || useOAuth
-		eventsConfig.WebhookFile = filepath.Join(parentDir(tokensPath), "webhooks.json")
+		eventsConfig.WebhookFile = filepath.Join(filepath.Dir(tokensPath), "webhooks.json")
 		handler := events.NewServer(eventsConfig).HTTP("/mcp", httpSrv)
 		if useOAuth {
 			auth, err := oauth.New(oauth.Config{
 				BaseURL:     baseURL,
 				MCPPath:     "/mcp",
-				StatePath:   filepath.Join(parentDir(tokensPath), "oauth.json"),
+				StatePath:   filepath.Join(filepath.Dir(tokensPath), "oauth.json"),
 				StaticToken: mcpToken,
-				SignIn: func(complete func() string) (string, error) {
+				SignIn: func(complete func(account string) string) (string, error) {
 					loginURL, _, err := relay.begin(complete)
 					return loginURL, err
 				},
@@ -183,7 +177,7 @@ func main() {
 			}
 			handler = auth.Handler(handler, relay)
 		} else if mcpToken != "" {
-			handler = simpleAuthMiddleware(mcpToken, handler)
+			handler = requireToken(mcpToken, handler)
 		} else {
 			handler = rebindingGuard(baseURL, handler)
 		}
@@ -206,31 +200,6 @@ func eventsDialect(ctx context.Context) events.Dialect {
 	return events.Current
 }
 
-// rebindingGuard protects a server without a token against DNS rebinding, where a
-// website points its own domain at this machine to read data through the user's
-// browser. Over loopback it accepts only a loopback host name or that of baseURL,
-// which a reverse proxy on this machine may pass on.
-func rebindingGuard(baseURL string, next http.Handler) http.Handler {
-	publicHost := ""
-	if u, err := url.Parse(baseURL); err == nil {
-		publicHost = u.Hostname()
-	}
-	isLoopback := func(host string) bool {
-		ip, err := netip.ParseAddr(host)
-		return strings.EqualFold(host, "localhost") || err == nil && ip.Unmap().IsLoopback()
-	}
-	hostname := func(hostport string) string { return (&url.URL{Host: hostport}).Hostname() }
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
-		host := hostname(r.Host)
-		if local != nil && isLoopback(hostname(local.String())) && !isLoopback(host) && !strings.EqualFold(host, publicHost) {
-			http.Error(w, "Forbidden: unexpected Host header", http.StatusForbidden)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 // envOr returns the value of the named environment variable or the default.
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
@@ -247,99 +216,4 @@ func envIntOr(key string, def int) int {
 		}
 	}
 	return def
-}
-
-// ensureTokenDir creates the directory for the tokens file with mode 0700.
-func ensureTokenDir(tokensPath string) error {
-	return os.MkdirAll(parentDir(tokensPath), 0700)
-}
-
-// tokenAuthMiddleware rejects requests that do not carry the expected token.
-// The token is accepted as:
-//   - Authorization: Bearer <token>  header, OR
-//   - ?token=<token>                 query parameter
-//
-// Once an SSE connection is authenticated, the sessionId it receives is
-// whitelisted so that subsequent /message posts (which don't carry the token)
-// are also allowed.
-func tokenAuthMiddleware(token string, next http.Handler) http.Handler {
-	var sessions sync.Map // sessionId string -> struct{}
-
-	isAuthed := func(r *http.Request) bool {
-		if r.Header.Get("Authorization") == "Bearer "+token {
-			return true
-		}
-		if r.URL.Query().Get("token") == token {
-			return true
-		}
-		return false
-	}
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// /message: allow if sessionId was established by an authenticated SSE connection.
-		if strings.HasPrefix(r.URL.Path, "/message") {
-			if sid := r.URL.Query().Get("sessionId"); sid != "" {
-				if _, ok := sessions.Load(sid); ok {
-					next.ServeHTTP(w, r)
-					return
-				}
-			}
-		}
-
-		if !isAuthed(r) {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
-		}
-
-		// For SSE connections, wrap the ResponseWriter to capture the sessionId
-		// from the "event: endpoint" SSE message and whitelist it.
-		if strings.HasPrefix(r.URL.Path, "/sse") {
-			next.ServeHTTP(&sessionCapture{ResponseWriter: w, sessions: &sessions}, r)
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
-}
-
-// sessionCapture wraps ResponseWriter to intercept SSE writes and extract
-// the sessionId advertised in the "event: endpoint" message.
-type sessionCapture struct {
-	http.ResponseWriter
-	sessions *sync.Map
-}
-
-func (sc *sessionCapture) Write(b []byte) (int, error) {
-	if idx := bytes.Index(b, []byte("sessionId=")); idx >= 0 {
-		rest := string(b[idx+len("sessionId="):])
-		if end := strings.IndexAny(rest, "& \n\r"); end != -1 {
-			rest = rest[:end]
-		}
-		if rest != "" {
-			sc.sessions.Store(rest, struct{}{})
-		}
-	}
-	return sc.ResponseWriter.Write(b)
-}
-
-func (sc *sessionCapture) Flush() {
-	if f, ok := sc.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-// simpleAuthMiddleware checks every request for a bearer token or ?token= query param.
-// Used for streamable-http where each request is independent (no session tracking needed).
-func simpleAuthMiddleware(token string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") == "Bearer "+token {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if r.URL.Query().Get("token") == token {
-			next.ServeHTTP(w, r)
-			return
-		}
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-	})
 }

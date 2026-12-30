@@ -29,8 +29,9 @@ import (
 )
 
 type fakeLogin struct {
-	refreshes atomic.Int32
-	refuse    atomic.Bool // refuse to refresh
+	blockRefresh chan struct{} // if set, a refresh signals here, and then waits for it
+	refreshes    atomic.Int32
+	refuse       atomic.Bool // refuse to refresh
 }
 
 // startFakeLogin replaces AH by a fake whose login, like the real one, hands out the
@@ -61,6 +62,10 @@ func startFakeLogin(t *testing.T) (f *fakeLogin, tokensPath string) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
+			if f.blockRefresh != nil {
+				f.blockRefresh <- struct{}{}
+				<-f.blockRefresh
+			}
 			fmt.Fprintf(w, `{"access_token":"a","refresh_token":"r%d","expires_in":3600}`, f.refreshes.Add(1))
 		case "/graphql":
 			_, _ = io.WriteString(w, `{"data":{"member":{"id":1,"emailAddress":"me@example.com"}}}`)
@@ -88,7 +93,7 @@ func freePort(t *testing.T) int {
 
 func startRelay(t *testing.T, tokensPath string) *loginRelay {
 	port := freePort(t)
-	r := newLoginRelay(fmt.Sprintf("http://127.0.0.1:%d", port), port, acceptLogin(tokensPath))
+	r := newLoginRelay(fmt.Sprintf("http://127.0.0.1:%d", port), port, acceptLogin(tokensPath, ""))
 	t.Cleanup(func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -161,7 +166,7 @@ func TestLoginRelayReportsFailure(t *testing.T) {
 	_, tokens := startFakeLogin(t)
 	r := startRelay(t, tokens)
 	r.accept = func(context.Context, *tokenFile) error { return errors.New("no") }
-	loginURL, done, err := r.begin(func() string { t.Error("login went on"); return "" })
+	loginURL, done, err := r.begin(func(string) string { t.Error("login went on"); return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,10 +226,10 @@ func startConnectable(t *testing.T, tokens string, mcpHandler http.Handler) (str
 	var handler http.Handler
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(ts.Close)
-	relay := newLoginRelay(ts.URL, 0, acceptLogin(tokens)) // on the address of the MCP server
+	relay := newLoginRelay(ts.URL, 0, acceptLogin(tokens, "")) // on the address of the MCP server
 	auth, err := oauth.New(oauth.Config{
 		BaseURL: ts.URL, MCPPath: "/mcp", StatePath: filepath.Join(t.TempDir(), "oauth.json"), StaticToken: "static", Logf: t.Logf,
-		SignIn:  func(complete func() string) (string, error) { u, _, err := relay.begin(complete); return u, err },
+		SignIn:  func(complete func(string) string) (string, error) { u, _, err := relay.begin(complete); return u, err },
 		Account: func(ctx context.Context) string { return currentAccount(ctx, tokens) },
 	})
 	if err != nil {

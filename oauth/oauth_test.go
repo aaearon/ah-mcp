@@ -27,7 +27,7 @@ type fixture struct {
 	s        *Server
 	h        http.Handler
 	account  string
-	complete func() string
+	complete func(string) string
 	host     string // ClientHost of the last request to the MCP endpoint
 }
 
@@ -35,7 +35,7 @@ func newFixture(t *testing.T, statePath string) *fixture {
 	f := &fixture{t: t, account: "me"}
 	s, err := New(Config{
 		BaseURL: base, MCPPath: "/mcp", StatePath: statePath, StaticToken: "static", Logf: t.Logf,
-		SignIn: func(complete func() string) (string, error) {
+		SignIn: func(complete func(string) string) (string, error) {
 			f.complete = complete
 			return "https://login.example.com/start", nil
 		},
@@ -109,7 +109,7 @@ func (f *fixture) connect(v url.Values) string {
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "https://login.example.com/start" {
 		f.t.Fatalf("approve: %d %s", w.Code, w.Body)
 	}
-	u, err := url.Parse(f.complete())
+	u, err := url.Parse(f.complete(f.account))
 	if err != nil || !strings.HasPrefix(u.String(), v.Get("redirect_uri")+"?") || u.Query().Get("state") != "s&t" || u.Query().Get("iss") != base {
 		f.t.Fatalf("redirect: %v %v", u, err)
 	}

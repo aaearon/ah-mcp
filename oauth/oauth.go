@@ -28,6 +28,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aaearon/ah-mcp/internal/atomicfile"
 )
 
 const (
@@ -58,8 +60,8 @@ type Config struct {
 	// StaticToken is accepted too, if it is not empty.
 	StaticToken string
 	// SignIn starts a sign-in and returns the URL to send the browser to. It calls
-	// complete after a successful sign-in, and sends the browser to the result.
-	SignIn func(complete func() string) (string, error)
+	// complete with the account after a successful sign-in, and sends the browser to the result.
+	SignIn func(complete func(account string) string) (string, error)
 	// Account returns the ID of the account that is signed in now, or "". Clients
 	// that connected with another account are told to connect again.
 	Account func(context.Context) string
@@ -138,11 +140,10 @@ func (s *Server) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.StatePath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := atomicfile.Write(s.StatePath, data); err != nil {
 		return fmt.Errorf("write OAuth state: %w", err)
 	}
-	return os.Rename(tmp, s.StatePath)
+	return nil
 }
 
 // Handler serves the OAuth endpoints, and passes authorized requests for the MCP
@@ -468,7 +469,7 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	target, err := s.SignIn(func() string { return s.redirect(req, "code", s.newCode(req)) })
+	target, err := s.SignIn(func(account string) string { return s.redirect(req, "code", s.newCode(req, account)) })
 	if err != nil {
 		s.Logf("start sign-in: %v", err)
 		http.Error(w, "The login could not be started. Try again in a few minutes.", http.StatusServiceUnavailable)
@@ -477,8 +478,8 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
-func (s *Server) newCode(req authRequest) string {
-	code, account := newToken(), s.Account(context.Background())
+func (s *Server) newCode(req authRequest, account string) string {
+	code := newToken()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	maps.DeleteFunc(s.codes, func(_ string, c authCode) bool { return time.Now().After(c.expires) })
