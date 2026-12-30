@@ -79,14 +79,10 @@ func (c *Cache) Size() int {
 
 // Cache key helpers.
 
-func SearchCacheKey(query string, limit int) string {
-	return fmt.Sprintf("search:%s:%d", query, limit)
+func SearchCacheKey(query string, limit int, bonus bool) string {
+	return fmt.Sprintf("search:%s:%d:%t", query, limit, bonus)
 }
 
-func ProductCacheKey(id int) string {
-	return fmt.Sprintf("product:%d", id)
-}
-
-func ProductFullCacheKey(id int) string {
-	return fmt.Sprintf("product_full:%d", id)
+func ProductCacheKey(id int, nutrition bool) string {
+	return fmt.Sprintf("product:%d:%t", id, nutrition)
 }

@@ -40,7 +40,7 @@ func TestBonusBoxCountsActivations(t *testing.T) {
 	f := &fakeBonusBox{limit: 5, status: map[int]string{1: "ACTIVATED", 2: "ACTIVATABLE"}}
 	s, _ := fakeAHLists(t, f.handle)
 	text, isErr := callTool(t, s, "ah_get_bonus_box", nil)
-	if isErr || !strings.Contains(text, `"activations_used": 1`) || !strings.Contains(text, `"activations_left": 4`) {
+	if isErr || !strings.Contains(text, `"activations_used":1`) || !strings.Contains(text, `"activations_left":4`) {
 		t.Errorf("got %s", text)
 	}
 }
@@ -49,7 +49,7 @@ func TestActivateBonusBoxOffers(t *testing.T) {
 	f := &fakeBonusBox{limit: 3, status: map[int]string{1: "ACTIVATED", 2: "ACTIVATABLE", 3: "ACTIVATABLE", 4: "ACTIVATABLE"}}
 	s, _ := fakeAHLists(t, f.handle)
 	text, isErr := callTool(t, s, "ah_activate_bonus_box_offers", map[string]any{"offer_ids": `["102","103","102"]`, "date": "next", "confirm": "yes"})
-	if isErr || !strings.Contains(text, "Offer 2") || !strings.Contains(text, "Offer 3") || !strings.Contains(text, `"activations_left": 0`) {
+	if isErr || !strings.Contains(text, "Offer 2") || !strings.Contains(text, "Offer 3") || !strings.Contains(text, `"activations_left":0`) {
 		t.Errorf("got %s", text)
 	}
 	if len(f.sent) != 2 || !strings.Contains(f.sent[0], `"externalId":2`) || !strings.Contains(f.sent[0], `"startDate":"2099-01-01"`) {

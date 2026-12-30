@@ -108,6 +108,7 @@ func formatDeliverySlots(days []ahSlotDay, date string, availableOnly bool, n in
 // RegisterDeliveryTools registers delivery-related MCP tools.
 func RegisterDeliveryTools(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_delivery_slots",
+		readTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Delivery Slots"),
 		mcp.WithDescription(
 			"Show when Albert Heijn can deliver to the member's own address, with the delivery cost per time slot. "+
@@ -117,32 +118,21 @@ func RegisterDeliveryTools(s *server.MCPServer, deps Deps) {
 		mcp.WithString("date",
 			mcp.Description("Only show this day (YYYY-MM-DD)"),
 		),
-		mcp.WithString("available_only",
-			mcp.Description("'true' (default) hides fully booked slots, 'false' shows all"),
+		mcp.WithBoolean("available_only",
+			mcp.Description("Hide fully booked slots (default true)"),
 		),
-		mcp.WithString("days",
+		mcp.WithInteger("days",
 			mcp.Description("Number of days to show (default 7, max 14); ignored when date is set"),
 		),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		date := req.GetString("date", "")
 		if date != "" {
 			if _, err := time.Parse(time.DateOnly, date); err != nil {
 				return errResult(fmt.Sprintf("invalid date %q (expected YYYY-MM-DD)", date)), nil
 			}
 		}
-		availableOnly := req.GetString("available_only", "true") != "false"
+		availableOnly := req.GetBool("available_only", true)
 		days := min(max(req.GetInt("days", 7), 1), 14)
 
 		var member *appie.Member

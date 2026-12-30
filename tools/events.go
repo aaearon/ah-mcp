@@ -110,7 +110,7 @@ func withClient(deps Deps, check checkFunc) func(context.Context, json.RawMessag
 		if !deps.IsAuthenticated() {
 			return events.Result{}, events.ErrForbidden
 		}
-		if err := refreshTokens(ctx, deps); err != nil {
+		if err := deps.RefreshIfNeeded(ctx); err != nil {
 			return events.Result{}, err
 		}
 		c, err := deps.GetClient()

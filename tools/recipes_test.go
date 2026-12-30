@@ -34,7 +34,7 @@ func fakeRecipes(t *testing.T, resp string) (*server.MCPServer, *[]recipeRequest
 	t.Cleanup(ts.Close)
 	client := appie.New(appie.WithBaseURL(ts.URL))
 	s := server.NewMCPServer("test", "test")
-	RegisterRecipeTools(s, Deps{
+	Register(s, Deps{
 		GetClient:       func() (*appie.Client, error) { return client, nil },
 		IsAuthenticated: func() bool { return true },
 		RefreshIfNeeded: func(context.Context) error { return nil },

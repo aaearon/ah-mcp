@@ -48,7 +48,7 @@ func ordersAH(t *testing.T, handle func(r recordedRequest) (int, string)) (*serv
 	ts, reqs := recordingServer(t, handle)
 	client := appie.New(appie.WithBaseURL(ts.URL))
 	s := server.NewMCPServer("test", "test")
-	RegisterOrderTools(s, Deps{
+	Register(s, Deps{
 		GetClient:       func() (*appie.Client, error) { return client, nil },
 		IsAuthenticated: func() bool { return true },
 		RefreshIfNeeded: func(context.Context) error { return nil },
@@ -101,7 +101,7 @@ func TestPastOrders(t *testing.T) {
 			`{"orderId":5,"shoppingType":"DELIVERY","totalPrice":{"totalPrice":{"amount":9.5}},"delivery":{"status":"DELIVERED","slot":{"date":"2026-12-01","timeDisplay":"08:00 - 10:00"}}}`,
 			`{"orderId":4,"delivery":{"status":"CANCELLED"}}`)
 	})
-	text, isErr := callTool(t, s, "ah_get_past_orders", map[string]any{"limit": "1"})
+	text, isErr := callTool(t, s, "ah_get_orders", map[string]any{"past": true, "limit": "1"})
 	if isErr {
 		t.Fatal(text)
 	}
@@ -117,7 +117,7 @@ func TestPastOrders(t *testing.T) {
 
 func TestPastOrdersNone(t *testing.T) {
 	s, _ := ordersAH(t, func(recordedRequest) (int, string) { return 200, gqlFulfillments() })
-	if text, isErr := callTool(t, s, "ah_get_past_orders", nil); isErr || text != "No past orders found." {
+	if text, isErr := callTool(t, s, "ah_get_orders", map[string]any{"past": true}); isErr || text != "[]" {
 		t.Errorf("got %q", text)
 	}
 }
@@ -303,7 +303,7 @@ func TestClosingTime(t *testing.T) {
 	s, _ := ordersAH(t, func(recordedRequest) (int, string) {
 		return 200, gqlFulfillments(`{"orderId":1,"closingDateTime":"2027-01-01T22:00:00Z"}`, `{"orderId":2}`)
 	})
-	for _, tool := range []string{"ah_get_order_history", "ah_get_fulfillments"} {
+	for _, tool := range []string{"ah_get_orders"} {
 		text, isErr := callTool(t, s, tool, nil)
 		if isErr {
 			t.Fatal(text)
@@ -328,7 +328,7 @@ func TestUpdateOrderItemsVerifies(t *testing.T) {
 		want    []string
 		absent  []string
 	}{
-		{"applied", `{"quantity":3,"product":{"webshopId":111}}`, 200, false, []string{"Order updated"}, nil},
+		{"applied", `{"quantity":3,"product":{"webshopId":111}}`, 200, false, []string{"Cart updated"}, nil},
 		{"unchanged", `{"quantity":1,"product":{"webshopId":111}},{"quantity":1,"product":{"webshopId":222}}`, 200, true,
 			[]string{"111", "222", "not applied", "AH app"}, nil},
 		{"partly applied", `{"quantity":3,"product":{"webshopId":111}},{"quantity":1,"product":{"webshopId":222}}`, 200, true,
@@ -346,7 +346,7 @@ func TestUpdateOrderItemsVerifies(t *testing.T) {
 			}
 			return 200, `{"id":1}`
 		})
-		text, isErr := callTool(t, s, "ah_update_order_items", map[string]any{
+		text, isErr := callTool(t, s, "ah_update_cart_items", map[string]any{
 			"items": []any{item(111, 1), item(111, 2), item(222, 0)},
 		})
 		if isErr != tc.wantErr {

@@ -51,7 +51,7 @@ func TestPreviouslyBoughtParams(t *testing.T) {
 			t.Fatal(text)
 		}
 		assertJSON(t, vars, tc.want)
-		if !strings.Contains(text, `"products": []`) {
+		if !strings.Contains(text, `"products":[]`) {
 			t.Errorf("got %s", text)
 		}
 	}

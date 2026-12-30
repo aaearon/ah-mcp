@@ -40,8 +40,7 @@ func fakeAH(t *testing.T, handle func(r recordedRequest) (int, string)) (*server
 		RefreshIfNeeded: func(context.Context) error { return nil },
 	}
 	s := server.NewMCPServer("test", "test")
-	RegisterBasketTools(s, deps)
-	RegisterOrderTools(s, deps)
+	Register(s, deps)
 	return s, &reqs
 }
 
@@ -146,7 +145,7 @@ func TestOrderHistoryNotModifiableAfterCutOff(t *testing.T) {
 		return 200, `{"data":{"orderFulfillments":{"result":[{"orderId":7,"modifiable":true,"isAfterCutOff":true,
 		 "delivery":{"status":"SUBMITTED","slot":{"date":"2027-01-02","timeDisplay":"08:00 - 10:00"}}}]}}}`
 	})
-	for _, tool := range []string{"ah_get_order_history", "ah_get_fulfillments"} {
+	for _, tool := range []string{"ah_get_orders"} {
 		text, isErr := callTool(t, s, tool, nil)
 		if isErr {
 			t.Fatal(text)
@@ -154,12 +153,12 @@ func TestOrderHistoryNotModifiableAfterCutOff(t *testing.T) {
 		var got []struct {
 			Status     string `json:"status"`
 			TimeWindow string `json:"time_window"`
-			Modifiable bool   `json:"modifiable"`
+			Modifiable *bool  `json:"modifiable"`
 		}
 		if err := json.Unmarshal([]byte(text), &got); err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 1 || got[0].Modifiable || got[0].Status != "SUBMITTED" || got[0].TimeWindow != "08:00 - 10:00" {
+		if len(got) != 1 || got[0].Modifiable == nil || *got[0].Modifiable || got[0].Status != "SUBMITTED" || got[0].TimeWindow != "08:00 - 10:00" {
 			t.Errorf("%s: got %+v", tool, got)
 		}
 	}

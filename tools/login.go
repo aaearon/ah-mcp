@@ -59,14 +59,6 @@ type Deps struct {
 	AppieVersion string
 }
 
-func notAuthResult() *mcp.CallToolResult {
-	return mcp.NewToolResultError(`{"error":"not_authenticated","message":"Not logged in. Call ah_login first."}`)
-}
-
-func errResult(msg string) *mcp.CallToolResult {
-	return mcp.NewToolResultError(msg)
-}
-
 // oauthFlow tracks an in-progress OAuth flow across tool calls.
 // ah_login call 1 → starts the flow, returns the URL immediately.
 // ah_login call 2 → checks whether the browser callback was received.
@@ -81,6 +73,7 @@ var oauthFlow struct {
 func RegisterLoginTool(s *server.MCPServer, deps Deps) {
 	registerLogout(s, deps)
 	tool := mcp.NewTool("ah_login",
+		switchingTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Log In"),
 		mcp.WithDescription(
 			"Log in to Albert Heijn. "+
@@ -96,6 +89,7 @@ func RegisterLoginTool(s *server.MCPServer, deps Deps) {
 
 func registerLogout(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_logout",
+		changingTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Log Out"),
 		mcp.WithDescription(
 			"Log out of Albert Heijn by deleting the stored tokens. "+

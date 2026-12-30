@@ -387,7 +387,7 @@ func TestFrequentToolDefinition(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"months", "min_count", "limit"} {
-		if m, ok := tool.InputSchema.Properties[p].(map[string]any); !ok || m["type"] != "number" {
+		if m, ok := tool.InputSchema.Properties[p].(map[string]any); !ok || m["type"] != "integer" {
 			t.Errorf("%s: %v", p, tool.InputSchema.Properties[p])
 		}
 	}

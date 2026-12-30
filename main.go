@@ -78,7 +78,7 @@ func main() {
 	}
 
 	// Build MCP server.
-	opts := []server.ServerOption{server.WithLogging(), server.WithIcons(icon.Icon())}
+	opts := []server.ServerOption{server.WithLogging(), server.WithRecovery(), server.WithInstructions(tools.Instructions), server.WithIcons(icon.Icon())}
 	if *transport != "sse" && *transport != "" { // the legacy SSE transport predates MCP Events
 		opts = append(opts, server.WithExtensions(map[string]any{events.ExtensionID: map[string]any{}}))
 	}
@@ -115,15 +115,7 @@ func main() {
 	}
 
 	// Register all tools.
-	tools.RegisterLoginTool(s, deps)
-	tools.RegisterProductTools(s, deps)
-	tools.RegisterOrderTools(s, deps)
-	tools.RegisterBasketTools(s, deps)
-	tools.RegisterMemberTools(s, deps)
-	tools.RegisterDeliveryTools(s, deps)
-	tools.RegisterPurchaseTools(s, deps)
-	tools.RegisterRecipeTools(s, deps)
-	tools.RegisterInfoTool(s, deps)
+	tools.Register(s, deps)
 
 	ctx := context.Background()
 	appieVer := appieVersion()

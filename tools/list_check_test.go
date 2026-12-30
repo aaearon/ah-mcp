@@ -173,7 +173,7 @@ func TestShoppingListInOrderMode(t *testing.T) {
 				return shoppingListHandler(r)
 			})
 			text, isErr := callTool(t, s, tool, args)
-			for _, want := range []string{"part of the active order", "ah_get_cart", "ah_update_cart_item", "ah_remove_from_cart"} {
+			for _, want := range []string{"part of the active order", "ah_get_cart", "ah_update_cart_item", "ah_update_cart_items"} {
 				if !isErr || !strings.Contains(text, want) {
 					t.Errorf("%s, failing %s: got isError=%v %q, want %q", tool, failing, isErr, text, want)
 					break

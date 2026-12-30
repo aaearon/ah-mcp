@@ -62,11 +62,8 @@ type purchaseLine struct {
 
 func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_frequent_items",
+		readTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Frequently Bought Items"),
-		mcp.WithReadOnlyHintAnnotation(true),
-		mcp.WithDestructiveHintAnnotation(false),
-		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithDescription(fmt.Sprintf(
 			"Count the purchases of the last months, online and in store, per product. "+
 				"Use it for staples and shopping list suggestions. "+
@@ -75,16 +72,13 @@ func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 				"ah_get_bonus_offers with previously_bought=true shows which of them are on bonus.",
 			maxPastOrders, maxFrequentReceipts,
 		)),
-		mcp.WithNumber("months", mcp.Description("How many months back to look, 1-12 (default 3)")),
+		mcp.WithInteger("months", mcp.Description("How many months back to look, 1-12 (default 3)")),
 		mcp.WithString("source", mcp.Enum("all", "online", "in_store"),
 			mcp.Description("Which purchases to count (default all)")),
-		mcp.WithNumber("min_count", mcp.Description("Minimum number of orders and receipts a product must appear in (default 3)")),
-		mcp.WithNumber("limit", mcp.Description("Maximum number of products, 1-200 (default 50)")),
+		mcp.WithInteger("min_count", mcp.Description("Minimum number of orders and receipts a product must appear in (default 3)")),
+		mcp.WithInteger("limit", mcp.Description("Maximum number of products, 1-200 (default 50)")),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		p := frequentParams{
 			months: min(max(req.GetInt("months", 3), 1), 12),
 			source: cmp.Or(req.GetString("source", ""), "all"),
@@ -94,13 +88,6 @@ func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 		}
 		if !slices.Contains([]string{"all", "online", "in_store"}, p.source) {
 			return errResult(fmt.Sprintf("Invalid source %q: use all, online or in_store", p.source)), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
 		}
 
 		loc, err := time.LoadLocation("Europe/Amsterdam")
@@ -249,6 +236,9 @@ func storePurchases(ctx context.Context, c *appie.Client, from string) ([]func()
 			}
 			p := purchase{date: date, inStore: true}
 			for _, item := range receipt.Items {
+				if item.WebshopID == 0 && isNoProduct(item.Description) {
+					continue
+				}
 				p.lines = append(p.lines, purchaseLine{item.WebshopID, item.Description})
 			}
 			return p, nil
@@ -259,6 +249,12 @@ func storePurchases(ctx context.Context, c *appie.Client, from string) ([]func()
 		}
 	}
 	return fetches, nil
+}
+
+// isNoProduct reports whether a receipt line is a deposit or savings stamps.
+func isNoProduct(description string) bool {
+	d := strings.ToLower(description)
+	return strings.Contains(d, "statiegeld") || strings.Contains(d, "koopzegel")
 }
 
 // orderProducts returns the names of the products in an order, by product id.

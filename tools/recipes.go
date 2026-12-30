@@ -20,20 +20,6 @@ func RegisterRecipeTools(s *server.MCPServer, deps Deps) {
 	registerAddRecipeToShoppingList(s, deps)
 }
 
-func recipeClient(ctx context.Context, deps Deps) (*appie.Client, *mcp.CallToolResult) {
-	if !deps.IsAuthenticated() {
-		return nil, notAuthResult()
-	}
-	if err := refreshTokens(ctx, deps); err != nil {
-		return nil, errResult(fmt.Sprintf("Token refresh failed: %v", err))
-	}
-	c, err := deps.GetClient()
-	if err != nil {
-		return nil, errResult(fmt.Sprintf("Client error: %v", err))
-	}
-	return c, nil
-}
-
 // recipeVariables returns the variables of a recipe query; 0 servings means AH's default.
 func recipeVariables(id, servings int) map[string]any {
 	vars := map[string]any{"id": id}
@@ -60,11 +46,8 @@ func recipeServingsArg(req mcp.CallToolRequest) (int, error) {
 
 func registerSearchRecipes(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_search_recipes",
+		readTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Search Recipes"),
-		mcp.WithReadOnlyHintAnnotation(true),
-		mcp.WithDestructiveHintAnnotation(false),
-		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithDescription(
 			"Search Albert Heijn Allerhande recipes. Dutch search terms give the best results, "+
 				"e.g. 'pasta', 'ovenschotel kip', 'vegetarische curry'. "+
@@ -75,18 +58,14 @@ func registerSearchRecipes(s *server.MCPServer, deps Deps) {
 			mcp.Required(),
 			mcp.Description("Search query, preferably in Dutch"),
 		),
-		mcp.WithString("limit",
+		mcp.WithInteger("limit",
 			mcp.Description("Maximum number of results to return (default 10, max 30)"),
 		),
-		mcp.WithString("page",
+		mcp.WithInteger("page",
 			mcp.Description("Result page, starting at 1 (default 1)"),
 		),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		c, fail := recipeClient(ctx, deps)
-		if fail != nil {
-			return fail, nil
-		}
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		query := req.GetString("query", "")
 		if query == "" {
 			return errResult("query is required"), nil
@@ -185,32 +164,25 @@ type recipeNutrition struct {
 
 func registerGetRecipe(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_recipe",
+		readTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Recipe Details"),
-		mcp.WithReadOnlyHintAnnotation(true),
-		mcp.WithDestructiveHintAnnotation(false),
-		mcp.WithIdempotentHintAnnotation(true),
-		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithDescription(
 			"Get an Albert Heijn Allerhande recipe: times, ingredients, preparation steps and nutrition per serving. "+
 				"Ingredient quantities are for the number of servings in the result. "+
 				"If the user cooks for a different number, pass servings: AH scales the ingredients, so do not scale them by hand. "+
 				"To shop for the recipe, use ah_add_recipe_to_shopping_list.",
 		),
-		mcp.WithString("recipe_id",
+		mcp.WithInteger("recipe_id",
 			mcp.Required(),
 			mcp.Description("Numeric recipe ID from ah_search_recipes"),
 		),
-		mcp.WithNumber("servings",
+		mcp.WithInteger("servings",
 			mcp.Description("Number of servings to scale the ingredients to (default: the recipe's own)"),
 			mcp.Min(1),
 			mcp.Max(50),
 		),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		c, fail := recipeClient(ctx, deps)
-		if fail != nil {
-			return fail, nil
-		}
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		id := req.GetInt("recipe_id", 0)
 		if id <= 0 {
 			return errResult("recipe_id must be a positive integer"), nil

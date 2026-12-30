@@ -2,13 +2,13 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"html"
 	"slices"
 	"strings"
 	"unicode"
 
+	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -90,34 +90,10 @@ func finishPacks(totals map[int]int) {
 	}
 }
 
-// skipArg reads skip, which arrives as an array or as a string holding a JSON array.
-func skipArg(req mcp.CallToolRequest) ([]string, error) {
-	var data []byte
-	switch v := req.GetArguments()["skip"].(type) {
-	case nil:
-		return nil, nil
-	case string:
-		if v == "" {
-			return nil, nil
-		}
-		data = []byte(v)
-	default:
-		data, _ = json.Marshal(v)
-	}
-	var skip []string
-	if err := json.Unmarshal(data, &skip); err != nil {
-		return nil, fmt.Errorf("skip must be an array of strings: %v", err)
-	}
-	return skip, nil
-}
-
 func registerAddRecipeToShoppingList(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_add_recipe_to_shopping_list",
+		addingTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Add Recipe to Shopping List"),
-		mcp.WithReadOnlyHintAnnotation(false),
-		mcp.WithDestructiveHintAnnotation(false),
-		mcp.WithIdempotentHintAnnotation(false),
-		mcp.WithOpenWorldHintAnnotation(true),
 		mcp.WithDescription(
 			"Put what an Allerhande recipe needs on the main shopping list in one step, using AH's product suggestions. "+
 				"Quantities are added to what is already on the list. "+
@@ -126,11 +102,11 @@ func registerAddRecipeToShoppingList(s *server.MCPServer, deps Deps) {
 				"and the not_found items (no product suggested); neither is added. "+
 				"Add the ones they are missing with ah_search_products and ah_add_to_shopping_list.",
 		),
-		mcp.WithNumber("recipe_id",
+		mcp.WithInteger("recipe_id",
 			mcp.Required(),
 			mcp.Description("Numeric recipe ID from ah_search_recipes"),
 		),
-		mcp.WithNumber("servings",
+		mcp.WithInteger("servings",
 			mcp.Description("Number of servings to shop for (default: the recipe's own)"),
 			mcp.Min(1),
 			mcp.Max(50),
@@ -144,11 +120,7 @@ func registerAddRecipeToShoppingList(s *server.MCPServer, deps Deps) {
 			mcp.DefaultBool(false),
 		),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		c, fail := recipeClient(ctx, deps)
-		if fail != nil {
-			return fail, nil
-		}
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		id := req.GetInt("recipe_id", 0)
 		if id <= 0 {
 			return errResult("recipe_id must be a positive integer"), nil
@@ -157,7 +129,7 @@ func registerAddRecipeToShoppingList(s *server.MCPServer, deps Deps) {
 		if err != nil {
 			return errResult(err.Error()), nil
 		}
-		skip, err := skipArg(req)
+		skip, err := listArg[string](req, "skip")
 		if err != nil {
 			return errResult(err.Error()), nil
 		}

@@ -11,6 +11,7 @@ import (
 // RegisterInfoTool registers the ah_get_server_info MCP tool.
 func RegisterInfoTool(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_server_info",
+		readTool,
 		mcp.WithTitleAnnotation("Albert Heijn MCP: Server Info"),
 		mcp.WithDescription("Returns the version of the MCP server and the appie-go library it uses."),
 	)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -17,34 +18,29 @@ const previouslyBoughtQuery = `query($query: String!, $size: Int, $page: Int) {
 
 // RegisterPurchaseTools registers purchase history MCP tools.
 func RegisterPurchaseTools(s *server.MCPServer, deps Deps) {
+	registerGetPreviouslyBought(s, deps)
+	registerGetFrequentItems(s, deps)
+}
+
+func registerGetPreviouslyBought(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_previously_bought",
+		readTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Previously Bought"),
 		mcp.WithDescription(
 			"List every product the member has bought before, both online and in store, with current price and bonus. "+
-				"For how often something is ordered online, use ah_get_frequent_items.",
+				"For how often something is bought, use ah_get_frequent_items.",
 		),
-		mcp.WithString("limit",
+		mcp.WithInteger("limit",
 			mcp.Description("Products per page (default 50, max 100)"),
 		),
-		mcp.WithString("page",
+		mcp.WithInteger("page",
 			mcp.Description("Page number, starting at 1 (default 1)"),
 		),
 		mcp.WithString("query",
 			mcp.Description("Optional text filter, e.g. 'melk'"),
 		),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		limit := min(max(req.GetInt("limit", 50), 1), 100)
 		page := max(req.GetInt("page", 1), 1)
 

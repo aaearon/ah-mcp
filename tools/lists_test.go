@@ -37,8 +37,7 @@ func fakeAHLists(t *testing.T, handle func(r recordedRequest) (int, string)) (*s
 		RefreshIfNeeded: func(context.Context) error { return nil },
 	}
 	s := server.NewMCPServer("test", "test")
-	RegisterProductTools(s, deps)
-	RegisterBasketTools(s, deps)
+	Register(s, deps)
 	return s, &reqs
 }
 
@@ -251,7 +250,7 @@ func TestShoppingListItemsHaveNames(t *testing.T) {
 			}
 			return favoriteListHandler(r)
 		})
-		text, isErr := callTool(t, s, "ah_get_shopping_list_items", map[string]any{"list_id": "L1"})
+		text, isErr := callTool(t, s, "ah_get_favorite_list_items", map[string]any{"list_id": "L1"})
 		if isErr {
 			t.Fatal(text)
 		}

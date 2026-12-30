@@ -1,327 +1,94 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strconv"
-	"strings"
-	"time"
 
 	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
 
-// RegisterOrderTools registers order-related MCP tools.
+// RegisterOrderTools registers the tools for online orders.
 func RegisterOrderTools(s *server.MCPServer, deps Deps) {
-	registerGetOrderHistory(s, deps)
-	registerGetFulfillments(s, deps)
-	registerGetPastOrders(s, deps)
+	registerGetOrders(s, deps)
 	registerGetOrderDetails(s, deps)
-	registerGetFrequentItems(s, deps)
-	registerGetReceipts(s, deps)
-	registerGetReceiptDetails(s, deps)
-	registerGetCart(s, deps)
-	registerGetCartSummary(s, deps)
-	registerUpdateCartItem(s, deps)
-	registerRemoveFromCart(s, deps)
-	registerClearCart(s, deps)
 	registerReopenOrder(s, deps)
-	registerUpdateOrderItems(s, deps)
 	registerRevertOrder(s, deps)
 }
 
-// isModifiable reports whether an order can still be changed. AH's own modifiable
-// flag stays true after the cut-off.
-func isModifiable(f appie.Fulfillment) bool { return f.Modifiable && !f.IsAfterCutOff }
+// --- ah_get_orders ---
 
-// --- ah_get_order_history ---
-
-func registerGetOrderHistory(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_get_order_history",
-		mcp.WithTitleAnnotation("Albert Heijn: Order History"),
+func registerGetOrders(s *server.MCPServer, deps Deps) {
+	tool := mcp.NewTool("ah_get_orders",
+		readTool,
+		mcp.WithTitleAnnotation("Albert Heijn: Orders"),
 		mcp.WithDescription(
-			"Get upcoming Albert Heijn online delivery orders (open fulfillments). "+
-				"Returns id, date, total_price, status, modifiable flag, closing_time (deadline for changes). "+
-				"Use the returned id with ah_reopen_order to edit a submitted order before its closing time.",
+			"List Albert Heijn online orders: the upcoming ones, or with past=true the delivered and cancelled ones. "+
+				"Returns id, date, time_window, total_price, status, shopping_type. Upcoming orders also have "+
+				"modifiable and closing_time, the deadline for changes, and the delivery method. "+
+				"Use the id with ah_get_order_details for the products, or with ah_reopen_order to change an upcoming order.",
 		),
-		mcp.WithString("limit",
+		mcp.WithBoolean("past",
+			mcp.DefaultBool(false),
+			mcp.Description("List past orders instead of upcoming ones (default false)"),
+		),
+		mcp.WithInteger("limit",
 			mcp.Description("Maximum number of orders to return (default 10)"),
 		),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		limit := req.GetInt("limit", 10)
+		if limit <= 0 {
+			limit = 10
+		}
+		past := req.GetBool("past", false)
 
-		fulfillments, err := c.GetFulfillments(ctx)
+		var fulfillments []appie.Fulfillment
+		var err error
+		if past {
+			fulfillments, err = c.GetOrderHistory(ctx, limit)
+		} else {
+			fulfillments, err = c.GetFulfillments(ctx)
+		}
 		if err != nil {
-			return errResult(fmt.Sprintf("Failed to get order history: %v", err)), nil
+			return errResult(fmt.Sprintf("Failed to get orders: %v", err)), nil
 		}
 
 		type orderEntry struct {
-			ID           int     `json:"id"`
-			Date         string  `json:"date,omitempty"`
-			TimeWindow   string  `json:"time_window,omitempty"`
-			TotalPrice   float64 `json:"total_price"`
-			ItemCount    int     `json:"item_count,omitempty"`
-			Status       string  `json:"status"`
-			ShoppingType string  `json:"shopping_type,omitempty"`
-			Modifiable   bool    `json:"modifiable"`
-			ClosingTime  string  `json:"closing_time,omitempty"`
+			ID             int     `json:"id"`
+			Date           string  `json:"date,omitempty"`
+			TimeWindow     string  `json:"time_window,omitempty"`
+			TotalPrice     float64 `json:"total_price"`
+			Status         string  `json:"status"`
+			ShoppingType   string  `json:"shopping_type,omitempty"`
+			DeliveryMethod string  `json:"delivery_method,omitempty"`
+			Modifiable     *bool   `json:"modifiable,omitempty"`
+			ClosingTime    string  `json:"closing_time,omitempty"`
 		}
 		results := make([]orderEntry, 0, len(fulfillments))
-		for i, f := range fulfillments {
-			if i >= limit {
-				break
-			}
-			date := f.Delivery.Slot.DateDisplay
-			if date == "" {
-				date = f.Delivery.Slot.Date
-			}
-			results = append(results, orderEntry{
+		for _, f := range fulfillments[:min(limit, len(fulfillments))] {
+			entry := orderEntry{
 				ID:           f.OrderID,
-				Date:         date,
+				Date:         cmp.Or(f.Delivery.Slot.DateDisplay, f.Delivery.Slot.Date),
 				TimeWindow:   f.Delivery.Slot.TimeDisplay,
 				TotalPrice:   f.TotalPrice,
 				Status:       f.Status,
 				ShoppingType: f.ShoppingType,
-				Modifiable:   isModifiable(f),
-				ClosingTime:  f.ClosingDateTime,
-			})
+			}
+			if !past {
+				// AH's own modifiable flag stays true after the cut-off.
+				modifiable := f.Modifiable && !f.IsAfterCutOff
+				entry.Modifiable = &modifiable
+				entry.ClosingTime = f.ClosingDateTime
+				entry.DeliveryMethod = f.Delivery.Method
+			}
+			results = append(results, entry)
 		}
 		return jsonResult(results)
-	})
-}
-
-// --- ah_get_past_orders ---
-
-func registerGetPastOrders(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_get_past_orders",
-		mcp.WithTitleAnnotation("Albert Heijn: Past Orders"),
-		mcp.WithDescription(
-			"Get past/delivered Albert Heijn online delivery orders. "+
-				"Returns id, date, total_price, status. "+
-				"Use the returned id with ah_get_order_details to see full item lists.",
-		),
-		mcp.WithString("limit",
-			mcp.Description("Maximum number of orders to return (default 10)"),
-		),
-	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
-		limit := req.GetInt("limit", 10)
-
-		if limit <= 0 {
-			limit = 10
-		}
-
-		fulfillments, err := c.GetOrderHistory(ctx, limit)
-		if err != nil {
-			return errResult(fmt.Sprintf("Failed to get past orders: %v", err)), nil
-		}
-
-		type orderEntry struct {
-			ID           int     `json:"id"`
-			Date         string  `json:"date,omitempty"`
-			TimeWindow   string  `json:"time_window,omitempty"`
-			TotalPrice   float64 `json:"total_price"`
-			Status       string  `json:"status"`
-			ShoppingType string  `json:"shopping_type,omitempty"`
-		}
-		results := make([]orderEntry, 0)
-		for i, f := range fulfillments {
-			if i >= limit {
-				break
-			}
-			date := f.Delivery.Slot.DateDisplay
-			if date == "" {
-				date = f.Delivery.Slot.Date
-			}
-			results = append(results, orderEntry{
-				ID:           f.OrderID,
-				Date:         date,
-				TimeWindow:   f.Delivery.Slot.TimeDisplay,
-				TotalPrice:   f.TotalPrice,
-				Status:       f.Status,
-				ShoppingType: f.ShoppingType,
-			})
-		}
-		if len(results) == 0 {
-			return mcp.NewToolResultText("No past orders found."), nil
-		}
-		return jsonResult(results)
-	})
-}
-
-// --- ah_get_receipts ---
-
-func registerGetReceipts(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_get_receipts",
-		mcp.WithTitleAnnotation("Albert Heijn: Receipts"),
-		mcp.WithDescription(
-			"List recent Albert Heijn in-store receipts (kassabonnen). "+
-				"Returns receipt id, date, and total amount. "+
-				"Use ah_get_receipt_details with the id to see individual items.",
-		),
-		mcp.WithString("limit",
-			mcp.Description("Maximum number of receipts to return (default 10)"),
-		),
-	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
-		limit := req.GetInt("limit", 10)
-
-		if limit <= 0 {
-			limit = 10
-		}
-
-		type entry struct {
-			ID          string  `json:"id"`
-			Date        string  `json:"date"`
-			TotalAmount float64 `json:"total_amount"`
-		}
-		results := make([]entry, 0)
-		for r, err := range c.Receipts(ctx) {
-			if err != nil {
-				return errResult(fmt.Sprintf("Failed to get receipts: %v", err)), nil
-			}
-			// Reformat ISO datetime to readable date
-			date := r.Date
-			if t, err := time.Parse(time.RFC3339, date); err == nil {
-				date = t.Format("2006-01-02 15:04")
-			}
-			results = append(results, entry{
-				ID:          r.TransactionID,
-				Date:        date,
-				TotalAmount: r.TotalAmount,
-			})
-			if len(results) >= limit {
-				break
-			}
-		}
-		return jsonResult(results)
-	})
-}
-
-// --- ah_get_receipt_details ---
-
-func registerGetReceiptDetails(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_get_receipt_details",
-		mcp.WithTitleAnnotation("Albert Heijn: Receipt Details"),
-		mcp.WithDescription(
-			"Get full details of a single Albert Heijn in-store receipt (kassabon) by its id. "+
-				"Returns all purchased items with name, quantity, unit price and line total, "+
-				"plus any discounts and payment method. "+
-				"Items with a product_id can be used with ah_get_product and the shopping list and cart tools. "+
-				"Get the id from ah_get_receipts first.",
-		),
-		mcp.WithString("id",
-			mcp.Required(),
-			mcp.Description("Receipt transaction ID from ah_get_receipts"),
-		),
-	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
-		id := req.GetString("id", "")
-		if id == "" {
-			return errResult("id is required"), nil
-		}
-
-		receipt, err := c.GetReceipt(ctx, id)
-		if err != nil {
-			return errResult(fmt.Sprintf("Failed to get receipt %s: %v", id, err)), nil
-		}
-
-		type itemEntry struct {
-			Name      string  `json:"name"`
-			Quantity  int     `json:"quantity,omitempty"`
-			UnitPrice float64 `json:"unit_price,omitempty"`
-			Total     float64 `json:"total"`
-			ProductID int     `json:"product_id,omitempty"`
-		}
-		type discountEntry struct {
-			Name   string  `json:"name"`
-			Amount float64 `json:"amount"`
-		}
-		type paymentEntry struct {
-			Method string  `json:"method"`
-			Amount float64 `json:"amount"`
-		}
-		type result struct {
-			ID        string          `json:"id"`
-			Items     []itemEntry     `json:"items"`
-			Discounts []discountEntry `json:"discounts,omitempty"`
-			Payments  []paymentEntry  `json:"payments,omitempty"`
-		}
-
-		items := make([]itemEntry, 0, len(receipt.Items))
-		for _, it := range receipt.Items {
-			items = append(items, itemEntry{
-				Name:      it.Description,
-				Quantity:  it.Quantity,
-				UnitPrice: it.UnitPrice,
-				Total:     it.Amount,
-				ProductID: it.WebshopID,
-			})
-		}
-		discounts := make([]discountEntry, 0, len(receipt.Discounts))
-		for _, d := range receipt.Discounts {
-			discounts = append(discounts, discountEntry{Name: d.Name, Amount: d.Amount})
-		}
-		payments := make([]paymentEntry, 0, len(receipt.Payments))
-		for _, p := range receipt.Payments {
-			payments = append(payments, paymentEntry{Method: p.Method, Amount: p.Amount})
-		}
-
-		return jsonResult(result{
-			ID:        receipt.TransactionID,
-			Items:     items,
-			Discounts: discounts,
-			Payments:  payments,
-		})
 	})
 }
 
@@ -329,31 +96,21 @@ func registerGetReceiptDetails(s *server.MCPServer, deps Deps) {
 
 func registerGetOrderDetails(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_order_details",
+		readTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Order Details"),
 		mcp.WithDescription(
 			"Get the full item list for a specific Albert Heijn delivery order by its ID. "+
 				"Returns all products with names, quantities, and prices. "+
 				"Delivered orders also have delivered_quantity and invoice_id, and their item "+
 				"prices are today's prices, not the price paid. "+
-				"Get order_id from ah_get_order_history or ah_get_past_orders.",
+				"Get order_id from ah_get_orders.",
 		),
-		mcp.WithString("order_id",
+		mcp.WithInteger("order_id",
 			mcp.Required(),
-			mcp.Description("Numeric order ID from ah_get_order_history"),
+			mcp.Description("Numeric order ID from ah_get_orders"),
 		),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		orderID := req.GetInt("order_id", 0)
 		if orderID == 0 {
 			return errResult("order_id is required"), nil
@@ -432,236 +189,11 @@ func registerGetOrderDetails(s *server.MCPServer, deps Deps) {
 	})
 }
 
-// --- ah_get_cart ---
-
-func registerGetCart(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_get_cart",
-		mcp.WithTitleAnnotation("Albert Heijn: View Cart"),
-		mcp.WithDescription(
-			"View the current Albert Heijn online shopping cart (active order). "+
-				"Returns the order state, all items with names and quantities, "+
-				"total price, and total discount. "+
-				"Use ah_update_cart_item or ah_remove_from_cart to modify items.",
-		),
-	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
-		order, err := c.GetOrder(ctx)
-		if err != nil {
-			return errResult(fmt.Sprintf("Failed to get cart: %v", err)), nil
-		}
-
-		type cartItem struct {
-			ProductID int     `json:"product_id"`
-			Name      string  `json:"name,omitempty"`
-			Quantity  int     `json:"quantity"`
-			Price     float64 `json:"price,omitempty"`
-		}
-		type cartResult struct {
-			ID            string     `json:"id"`
-			State         string     `json:"state"`
-			Items         []cartItem `json:"items"`
-			TotalPrice    float64    `json:"total_price"`
-			TotalDiscount float64    `json:"total_discount,omitempty"`
-		}
-		items := make([]cartItem, 0, len(order.Items))
-		for _, it := range order.Items {
-			ci := cartItem{ProductID: it.ProductID, Quantity: it.Quantity}
-			if it.Product != nil {
-				ci.Name = it.Product.Title
-				ci.Price = it.Product.Price.Now
-			}
-			items = append(items, ci)
-		}
-		return jsonResult(cartResult{
-			ID:            order.ID,
-			State:         order.State,
-			Items:         items,
-			TotalPrice:    order.TotalPrice,
-			TotalDiscount: order.TotalDiscount,
-		})
-	})
-}
-
-// --- ah_get_cart_summary ---
-
-func registerGetCartSummary(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_get_cart_summary",
-		mcp.WithTitleAnnotation("Albert Heijn: Cart Summary"),
-		mcp.WithDescription(
-			"Get the Albert Heijn shopping cart totals: number of items, "+
-				"total price, discount amount, and delivery cost.",
-		),
-	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
-		summary, err := c.GetOrderSummary(ctx)
-		if err != nil {
-			return errResult(fmt.Sprintf("Failed to get cart summary: %v", err)), nil
-		}
-		return jsonResult(summary)
-	})
-}
-
-// --- ah_update_cart_item ---
-
-func registerUpdateCartItem(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_update_cart_item",
-		mcp.WithTitleAnnotation("Albert Heijn: Update Cart Item"),
-		mcp.WithDescription(
-			"Set the quantity of a product in the Albert Heijn shopping cart. "+
-				"Use product_id from ah_search_products or ah_get_cart. "+
-				"Set quantity=0 to remove the item (or use ah_remove_from_cart).",
-		),
-		mcp.WithString("product_id",
-			mcp.Required(),
-			mcp.Description("Numeric product ID"),
-		),
-		mcp.WithString("quantity",
-			mcp.Required(),
-			mcp.Description("New quantity (0 removes the item)"),
-		),
-	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
-		productID := req.GetInt("product_id", 0)
-		if productID == 0 {
-			return errResult("product_id is required"), nil
-		}
-		quantity := req.GetInt("quantity", -1)
-		if quantity < 0 {
-			return errResult("quantity is required and must be >= 0"), nil
-		}
-
-		// GetOrder must be called first so the client caches the active order ID,
-		// which is sent as the Appie-Current-Order-Id header on write requests.
-		if _, err := c.GetOrder(ctx); err != nil {
-			return errResult(fmt.Sprintf("Failed to get active order: %v", err)), nil
-		}
-
-		if err := c.UpdateOrderItem(ctx, productID, quantity); err != nil {
-			return errResult(fmt.Sprintf("Failed to update cart item %d: %v", productID, err)), nil
-		}
-		if quantity == 0 {
-			return mcp.NewToolResultText(fmt.Sprintf("Product %d removed from cart.", productID)), nil
-		}
-		return mcp.NewToolResultText(fmt.Sprintf("Product %d quantity set to %d.", productID, quantity)), nil
-	})
-}
-
-// --- ah_remove_from_cart ---
-
-func registerRemoveFromCart(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_remove_from_cart",
-		mcp.WithTitleAnnotation("Albert Heijn: Remove from Cart"),
-		mcp.WithDescription(
-			"Remove a single product from the Albert Heijn shopping cart. "+
-				"Use product_id from ah_search_products or ah_get_cart.",
-		),
-		mcp.WithString("product_id",
-			mcp.Required(),
-			mcp.Description("Numeric product ID to remove"),
-		),
-	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
-		productID := req.GetInt("product_id", 0)
-		if productID == 0 {
-			return errResult("product_id is required"), nil
-		}
-
-		// GetOrder must be called first to cache the active order ID for the header.
-		if _, err := c.GetOrder(ctx); err != nil {
-			return errResult(fmt.Sprintf("Failed to get active order: %v", err)), nil
-		}
-
-		if err := c.RemoveFromOrder(ctx, productID); err != nil {
-			return errResult(fmt.Sprintf("Failed to remove product %d from cart: %v", productID, err)), nil
-		}
-		return mcp.NewToolResultText(fmt.Sprintf("Product %d removed from cart.", productID)), nil
-	})
-}
-
-// --- ah_clear_cart ---
-
-func registerClearCart(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_clear_cart",
-		mcp.WithTitleAnnotation("Albert Heijn: Clear Cart"),
-		mcp.WithDescription(
-			"Remove ALL items from the Albert Heijn shopping cart. "+
-				"Irreversible — requires confirm=\"yes\" to prevent accidental use.",
-		),
-		mcp.WithString("confirm",
-			mcp.Required(),
-			mcp.Description(`Must be "yes" to confirm clearing the entire cart`),
-		),
-	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if req.GetString("confirm", "") != "yes" {
-			return errResult(`confirm must be "yes" to clear the cart`), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
-		if err := c.ClearOrder(ctx); err != nil {
-			return errResult(fmt.Sprintf("Failed to clear cart: %v", err)), nil
-		}
-		return mcp.NewToolResultText("Shopping cart cleared."), nil
-	})
-}
-
 // --- ah_reopen_order ---
 
 func registerReopenOrder(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_reopen_order",
+		changingTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Reopen Order for Editing"),
 		mcp.WithDescription(
 			"Unlock a submitted AH delivery order so its items can be changed. "+
@@ -670,25 +202,14 @@ func registerReopenOrder(s *server.MCPServer, deps Deps) {
 				"its closing time. ah_revert_order does NOT save edits: it discards them and "+
 				"restores the previously submitted order — use it only to abandon an edit. "+
 				"Only works before the order's closing time; returns an error if too late. "+
-				"Get order_id from ah_get_order_history (check modifiable=true first).",
+				"Get order_id from ah_get_orders (check modifiable=true first).",
 		),
-		mcp.WithString("order_id",
+		mcp.WithInteger("order_id",
 			mcp.Required(),
-			mcp.Description("Numeric order ID from ah_get_order_history"),
+			mcp.Description("Numeric order ID from ah_get_orders"),
 		),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		orderID := req.GetInt("order_id", 0)
 		if orderID == 0 {
 			return errResult("order_id is required"), nil
@@ -698,134 +219,17 @@ func registerReopenOrder(s *server.MCPServer, deps Deps) {
 			return errResult(fmt.Sprintf("Failed to reopen order %d: %v", orderID, err)), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf(
-			"Order %d is now unlocked (REOPENED). Use ah_update_order_items to make changes, then confirm the order in the AH app to keep them (ah_revert_order discards them).",
+			"Order %d is now unlocked (REOPENED). Use ah_update_cart_items to make changes, then confirm the order in the AH app to keep them (ah_revert_order discards them).",
 			orderID,
 		)), nil
 	})
-}
-
-// --- ah_update_order_items ---
-
-func registerUpdateOrderItems(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_update_order_items",
-		mcp.WithTitleAnnotation("Albert Heijn: Update Order Items"),
-		mcp.WithDescription(
-			"Add, update, or remove items from the currently active AH order. "+
-				"Set quantity=0 to remove an item. "+
-				"Use after ah_reopen_order to edit a submitted delivery order. "+
-				"Reads the order back and returns an error if the change was not applied.",
-		),
-		mcp.WithArray("items",
-			mcp.Required(),
-			mcp.Description(`Items to add/update/remove. Each: {"product_id": 123456, "quantity": 2} — set quantity=0 to remove.`),
-			mcp.Items(map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"product_id": map[string]any{"type": "integer"},
-					"quantity":   map[string]any{"type": "integer"},
-				},
-				"required": []string{"product_id", "quantity"},
-			}),
-		),
-	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
-		rawItems, ok := req.GetArguments()["items"]
-		if !ok {
-			return errResult("items parameter is required"), nil
-		}
-		itemList, ok := rawItems.([]any)
-		if !ok {
-			return errResult("items must be an array"), nil
-		}
-
-		orderItems := make([]appie.OrderItem, 0, len(itemList))
-		for _, raw := range itemList {
-			m, mOK := raw.(map[string]any)
-			if !mOK {
-				continue
-			}
-			pid := toInt(m["product_id"])
-			qty := toInt(m["quantity"])
-			if pid > 0 {
-				orderItems = append(orderItems, appie.OrderItem{ProductID: pid, Quantity: qty})
-			}
-		}
-		if len(orderItems) == 0 {
-			return errResult("no valid items provided"), nil
-		}
-
-		// GetOrder must be called first to cache the active order ID for the header.
-		if _, err := c.GetOrder(ctx); err != nil {
-			return errResult(fmt.Sprintf("Failed to get active order: %v", err)), nil
-		}
-
-		if err := c.AddToOrder(ctx, orderItems); err != nil {
-			return errResult(fmt.Sprintf("Failed to update order items: %v", err)), nil
-		}
-
-		// AH can report success without changing a reopened order.
-		order, err := c.GetOrder(ctx)
-		if err != nil {
-			return mcp.NewToolResultText(fmt.Sprintf(
-				"The update was sent but could not be verified: %v. Check the order in the AH app.", err,
-			)), nil
-		}
-		if ids := unappliedProducts(orderItems, order.Items); len(ids) > 0 {
-			return errResult(fmt.Sprintf(
-				"The change was not applied for product id(s) %s. Please make this change in the AH app.",
-				strings.Join(ids, ", "),
-			)), nil
-		}
-
-		added, removed := 0, 0
-		for _, it := range orderItems {
-			if it.Quantity == 0 {
-				removed++
-			} else {
-				added++
-			}
-		}
-		return mcp.NewToolResultText(fmt.Sprintf(
-			"Order updated: %d item(s) added/changed, %d item(s) removed. Not final yet: confirm the order in the AH app before its closing time to keep these changes. Calling ah_revert_order would discard them.",
-			added, removed,
-		)), nil
-	})
-}
-
-// unappliedProducts returns the ids of requested products whose quantity in the
-// order differs from the requested one.
-func unappliedProducts(requested, ordered []appie.OrderItem) []string {
-	want, got := map[int]int{}, map[int]int{}
-	for _, it := range requested {
-		want[it.ProductID] += it.Quantity
-	}
-	for _, it := range ordered {
-		got[it.ProductID] += it.Quantity
-	}
-	var ids []string
-	for _, pid := range slices.Sorted(maps.Keys(want)) {
-		if got[pid] != want[pid] {
-			ids = append(ids, strconv.Itoa(pid))
-		}
-	}
-	return ids
 }
 
 // --- ah_revert_order ---
 
 func registerRevertOrder(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_revert_order",
+		changingTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Discard Order Edits"),
 		mcp.WithDescription(
 			"Cancel editing a reopened AH delivery order: DISCARDS all changes made since "+
@@ -834,23 +238,12 @@ func registerRevertOrder(s *server.MCPServer, deps Deps) {
 				"Use it to abandon an edit or recover after a failed edit. "+
 				"Clears the active order state on the client so the shopping cart works normally again.",
 		),
-		mcp.WithString("order_id",
+		mcp.WithInteger("order_id",
 			mcp.Required(),
 			mcp.Description("Numeric order ID — same value passed to ah_reopen_order"),
 		),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		orderID := req.GetInt("order_id", 0)
 		if orderID == 0 {
 			return errResult("order_id is required"), nil
@@ -863,70 +256,5 @@ func registerRevertOrder(s *server.MCPServer, deps Deps) {
 			"Order %d restored to its previously submitted state; changes made since reopening were discarded.",
 			orderID,
 		)), nil
-	})
-}
-
-// --- ah_get_fulfillments ---
-
-func registerGetFulfillments(s *server.MCPServer, deps Deps) {
-	tool := mcp.NewTool("ah_get_fulfillments",
-		mcp.WithTitleAnnotation("Albert Heijn: Open Order Fulfillments"),
-		mcp.WithDescription(
-			"Get all open/upcoming Albert Heijn order fulfillments. "+
-				"Returns one entry per open fulfillment with id, date, time_window, total_price, status, "+
-				"shopping_type, modifiable, closing_time (deadline for changes), delivery_method, "+
-				"and delivery_address_postal_code (no street/city). "+
-				"Distinct from ah_get_order_history, which limits and reformats the same data.",
-		),
-	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
-		fulfillments, err := c.GetFulfillments(ctx)
-		if err != nil {
-			return errResult(fmt.Sprintf("Failed to get fulfillments: %v", err)), nil
-		}
-
-		type entry struct {
-			ID                        int     `json:"id"`
-			Date                      string  `json:"date,omitempty"`
-			TimeWindow                string  `json:"time_window,omitempty"`
-			TotalPrice                float64 `json:"total_price"`
-			Status                    string  `json:"status"`
-			ShoppingType              string  `json:"shopping_type,omitempty"`
-			Modifiable                bool    `json:"modifiable"`
-			DeliveryMethod            string  `json:"delivery_method,omitempty"`
-			DeliveryAddressPostalCode string  `json:"delivery_address_postal_code,omitempty"`
-			ClosingTime               string  `json:"closing_time,omitempty"`
-		}
-		results := make([]entry, 0, len(fulfillments))
-		for _, f := range fulfillments {
-			date := f.Delivery.Slot.DateDisplay
-			if date == "" {
-				date = f.Delivery.Slot.Date
-			}
-			results = append(results, entry{
-				ID:                        f.OrderID,
-				Date:                      date,
-				TimeWindow:                f.Delivery.Slot.TimeDisplay,
-				TotalPrice:                f.TotalPrice,
-				Status:                    f.Status,
-				ShoppingType:              f.ShoppingType,
-				Modifiable:                isModifiable(f),
-				DeliveryMethod:            f.Delivery.Method,
-				DeliveryAddressPostalCode: f.Delivery.Address.PostalCode,
-				ClosingTime:               f.ClosingDateTime,
-			})
-		}
-		return jsonResult(results)
 	})
 }

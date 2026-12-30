@@ -86,9 +86,8 @@ func parseOfferIDs(raw any) ([]string, error) {
 
 func registerActivateBonusBoxOffers(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_activate_bonus_box_offers",
+		changingTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Activate Bonus Box Offers"),
-		mcp.WithReadOnlyHintAnnotation(false),
-		mcp.WithDestructiveHintAnnotation(true),
 		mcp.WithDescription(
 			"Activate offers in the member's personal Bonus Box. "+
 				"IRREVERSIBLE: an activation cannot be undone or swapped, and AH allows only a few per week. "+
@@ -97,7 +96,8 @@ func registerActivateBonusBoxOffers(s *server.MCPServer, deps Deps) {
 				"Nothing is activated if one of the offers is not available or too many are asked. "+
 				"Reads the Bonus Box back and reports what was really activated.",
 		),
-		mcp.WithString("offer_ids",
+		mcp.WithArray("offer_ids",
+			mcp.WithStringItems(),
 			mcp.Required(),
 			mcp.Description(`JSON array of offer ids from ah_get_bonus_box, e.g. ["385569", "385570"]`),
 		),
@@ -105,27 +105,18 @@ func registerActivateBonusBoxOffers(s *server.MCPServer, deps Deps) {
 			mcp.Description("The bonus week, as in ah_get_bonus_box: empty for the current one, 'next', or YYYY-MM-DD. Use the same value."),
 		),
 		mcp.WithString("confirm",
+			mcp.Enum("yes"),
 			mcp.Required(),
 			mcp.Description("Must be \"yes\", after the user approved these offers"),
 		),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		if req.GetString("confirm", "") != "yes" {
 			return errResult("confirm must be \"yes\", after the user approved these offers"), nil
 		}
 		ids, err := parseOfferIDs(req.GetArguments()["offer_ids"])
 		if err != nil {
 			return errResult(err.Error()), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
 		}
 
 		period, err := getBonusPeriod(ctx, c, req.GetString("date", ""))
