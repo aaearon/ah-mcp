@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aaearon/ah-mcp/events"
+	"github.com/aaearon/ah-mcp/icon"
 	"github.com/aaearon/ah-mcp/oauth"
 	"github.com/aaearon/ah-mcp/tools"
 	"github.com/mark3labs/mcp-go/server"
@@ -77,7 +78,7 @@ func main() {
 	}
 
 	// Build MCP server.
-	opts := []server.ServerOption{server.WithLogging()}
+	opts := []server.ServerOption{server.WithLogging(), server.WithIcons(icon.Icon())}
 	if *transport != "sse" && *transport != "" { // the legacy SSE transport predates MCP Events
 		opts = append(opts, server.WithExtensions(map[string]any{events.ExtensionID: map[string]any{}}))
 	}
@@ -186,7 +187,7 @@ func main() {
 		} else {
 			handler = rebindingGuard(baseURL, handler)
 		}
-		httpServer := &http.Server{Addr: addr, Handler: handler}
+		httpServer := &http.Server{Addr: addr, Handler: icon.Handler(handler)}
 		if err := httpServer.ListenAndServe(); err != nil {
 			fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] Streamable HTTP server error: %v\n", err)
 			os.Exit(1)
