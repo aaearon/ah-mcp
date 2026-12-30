@@ -14,7 +14,7 @@ const (
 	// NATIONAL category, ~25 categories), so it's cached longer than the
 	// current week.
 	CacheTTLBonusNext = 30 * time.Minute
-	CacheTTLStores  = 30 * time.Minute
+	CacheTTLStores    = 30 * time.Minute
 )
 
 type cacheEntry struct {

@@ -28,10 +28,10 @@ var (
 )
 
 const (
-	ahClientID       = "appie-ios"
-	ahClientVersion  = "9.28"
-	ahUserAgent      = "Appie/9.28 (iPhone17,3; iPhone; CPU OS 26_1 like Mac OS X)"
-	tokenRefreshBuf  = 60 * time.Second
+	ahClientID      = "appie-ios"
+	ahClientVersion = "9.28"
+	ahUserAgent     = "Appie/9.28 (iPhone17,3; iPhone; CPU OS 26_1 like Mac OS X)"
+	tokenRefreshBuf = 60 * time.Second
 )
 
 // tokenFile is the on-disk format — matches appie-go's internal config type

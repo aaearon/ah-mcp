@@ -253,8 +253,8 @@ func registerGetShoppingList(s *server.MCPServer, deps Deps) {
 		}
 
 		type entry struct {
-			Position  int `json:"position"`
-			ItemID    int `json:"item_id,omitempty"`
+			Position  int    `json:"position"`
+			ItemID    int    `json:"item_id,omitempty"`
 			Name      string `json:"name"`
 			ProductID int    `json:"product_id,omitempty"`
 			Quantity  int    `json:"quantity"`

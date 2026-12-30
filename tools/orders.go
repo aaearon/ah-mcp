@@ -72,15 +72,15 @@ func registerGetOrderHistory(s *server.MCPServer, deps Deps) {
 		}
 
 		type orderEntry struct {
-			ID          int     `json:"id"`
-			Date        string  `json:"date,omitempty"`
-			TimeWindow  string  `json:"time_window,omitempty"`
-			TotalPrice  float64 `json:"total_price"`
-			ItemCount   int     `json:"item_count,omitempty"`
-			Status      string  `json:"status"`
-			ShoppingType string `json:"shopping_type,omitempty"`
-			Modifiable  bool    `json:"modifiable"`
-			ClosingTime string  `json:"closing_time,omitempty"`
+			ID           int     `json:"id"`
+			Date         string  `json:"date,omitempty"`
+			TimeWindow   string  `json:"time_window,omitempty"`
+			TotalPrice   float64 `json:"total_price"`
+			ItemCount    int     `json:"item_count,omitempty"`
+			Status       string  `json:"status"`
+			ShoppingType string  `json:"shopping_type,omitempty"`
+			Modifiable   bool    `json:"modifiable"`
+			ClosingTime  string  `json:"closing_time,omitempty"`
 		}
 		results := make([]orderEntry, 0, len(fulfillments))
 		for i, f := range fulfillments {
@@ -92,14 +92,14 @@ func registerGetOrderHistory(s *server.MCPServer, deps Deps) {
 				date = f.Delivery.Slot.Date
 			}
 			results = append(results, orderEntry{
-				ID:          f.OrderID,
-				Date:        date,
-				TimeWindow:  f.Delivery.Slot.TimeDisplay,
-				TotalPrice:  f.TotalPrice,
-				Status:      f.Status,
+				ID:           f.OrderID,
+				Date:         date,
+				TimeWindow:   f.Delivery.Slot.TimeDisplay,
+				TotalPrice:   f.TotalPrice,
+				Status:       f.Status,
 				ShoppingType: f.ShoppingType,
-				Modifiable:  isModifiable(f),
-				ClosingTime: f.ClosingDateTime,
+				Modifiable:   isModifiable(f),
+				ClosingTime:  f.ClosingDateTime,
 			})
 		}
 		return jsonResult(results)

@@ -100,8 +100,8 @@ func main() {
 		RemoteMode:    *remote,
 		ServerVersion: version,
 		AppieVersion:  appieVersion(),
-		GetClient:    GetClient,
-		ReloadClient: ReloadClient,
+		GetClient:     GetClient,
+		ReloadClient:  ReloadClient,
 		IsAuthenticated: func() bool {
 			return IsAuthenticated(tokensPath)
 		},
