@@ -9,8 +9,9 @@ import (
 const (
 	CacheTTLSearch  = 5 * time.Minute
 	CacheTTLProduct = 10 * time.Minute
-	CacheTTLBonus   = 2 * time.Minute
-	CacheTTLStores  = 30 * time.Minute
+	// Bonus offers are stable within a week and expensive to fetch: one request per
+	// category, about 25 of them.
+	CacheTTLBonus = 30 * time.Minute
 )
 
 type cacheEntry struct {
@@ -57,32 +58,17 @@ func (c *Cache) Invalidate(prefix string) {
 	}
 }
 
-// Size returns the number of non-expired entries currently in the cache.
-func (c *Cache) Size() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := time.Now()
-	n := 0
-	for k, e := range c.entries {
-		if now.After(e.expiresAt) {
-			delete(c.entries, k)
-		} else {
-			n++
-		}
-	}
-	return n
-}
-
 // Cache key helpers.
 
-func SearchCacheKey(query string, limit int) string {
-	return fmt.Sprintf("search:%s:%d", query, limit)
+func SearchCacheKey(query string, limit int, bonus bool) string {
+	return fmt.Sprintf("search:%s:%d:%t", query, limit, bonus)
 }
 
-func ProductCacheKey(id int) string {
-	return fmt.Sprintf("product:%d", id)
+func ProductCacheKey(id int, nutrition bool) string {
+	return fmt.Sprintf("product:%d:%t", id, nutrition)
 }
 
-func ProductFullCacheKey(id int) string {
-	return fmt.Sprintf("product_full:%d", id)
+// BonusCacheKey holds the start date, so that a new week never shows the old one.
+func BonusCacheKey(periodStart string) string {
+	return "bonus_offers:" + periodStart
 }

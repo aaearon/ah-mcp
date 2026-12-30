@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -11,24 +12,14 @@ import (
 // RegisterMemberTools registers member profile MCP tools.
 func RegisterMemberTools(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_member_profile",
+		readTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Member Profile"),
 		mcp.WithDescription(
 			"Get your Albert Heijn member profile. "+
 				"Returns name, email, member_since, and bonus_card_number (last 4 digits only).",
 		),
 	)
-	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !deps.IsAuthenticated() {
-			return notAuthResult(), nil
-		}
-		if err := refreshTokens(ctx, deps); err != nil {
-			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
-		}
-		c, err := deps.GetClient()
-		if err != nil {
-			return errResult(fmt.Sprintf("Client error: %v", err)), nil
-		}
-
+	addTool(s, deps, tool, func(ctx context.Context, req mcp.CallToolRequest, c *appie.Client) (*mcp.CallToolResult, error) {
 		member, err := c.GetMember(ctx)
 		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get member profile: %v", err)), nil

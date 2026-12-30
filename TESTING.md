@@ -1,6 +1,6 @@
 # ah-mcp Manual Testing Scenarios
 
-Covers all 28 MCP tools in a logical order. Run these from any MCP client (Claude Desktop recommended).
+What only a real AH account can show; `scripts/check.sh` runs the automated tests. Run these from any MCP client (Claude Desktop recommended).
 Each scenario shows the prompt to use and what a passing result looks like.
 
 > **Testing status (v1.0.0):** Tested with **Claude Desktop** in **stdio mode** only.
@@ -15,7 +15,7 @@ Each scenario shows the prompt to use and what a passing result looks like.
 ```
 Prompt: "Log in to Albert Heijn"
 Tool:   ah_login (call 1)
-Expect: A URL starting with http://localhost:9876/login?...
+Expect: A URL starting with http://localhost:9876/start/...
 Action: Open the URL in your browser and complete the AH login.
 ```
 
@@ -24,6 +24,12 @@ Action: Open the URL in your browser and complete the AH login.
 Prompt: "Check if I'm logged in to AH"
 Tool:   ah_login (call 2)
 Expect: "Login successful! Connected as <First> <Last>."
+```
+
+### 1.2b Connect with OAuth (AH_MCP_BASE_URL is https)
+```
+Action: Add https://<server>/mcp as a custom connector without a token, choose Connect, log in to AH.
+Expect: The client reports the connector as connected; ah_get_member_profile works without ah_login.
 ```
 
 ### 1.3 Already logged in
@@ -51,35 +57,35 @@ Expect: JSON with name, email, bonus_card_number (masked: ****1234)
 ### 3.1 Basic Dutch search
 ```
 Prompt: "Search for melk in AH"
-Tool:   ah_search_products  query=melk
+Tool:   ah_search_products  queries=["melk"]
 Expect: List of milk products with id, title, price, is_bonus
 ```
 
 ### 3.2 English search
 ```
 Prompt: "Search for chicken in AH, show 5 results"
-Tool:   ah_search_products  query=chicken  limit=5
+Tool:   ah_search_products  queries=["chicken"]  limit=5
 Expect: Up to 5 chicken products
 ```
 
 ### 3.3 Filtered search — bonus only
 ```
 Prompt: "Search for kaas that is currently on promotion"
-Tool:   ah_search_products_filtered  query=kaas  bonus=true
+Tool:   ah_search_products  queries=["kaas"]  bonus=true
 Expect: Only products where is_bonus=true
 ```
 
 ### 3.4 Single product detail
 ```
 Prompt: "Give me full details for product <id from 3.1>"
-Tool:   ah_get_product  product_id=<id>
+Tool:   ah_get_products  product_ids=[<id>]
 Expect: Full product with brand, category, nutri_score, unit_size, image_url
 ```
 
 ### 3.5 Product with nutritional info
 ```
 Prompt: "Show me the nutritional values for product <id>"
-Tool:   ah_get_product  product_id=<id>  include_nutritional_info=true
+Tool:   ah_get_products  product_ids=[<id>]  include_nutritional_info=true
 Expect: Same as 3.4 plus nutritional_info array (calories, fat, protein, etc.)
 ```
 
@@ -91,7 +97,7 @@ Expect: Same as 3.4 plus nutritional_info array (calories, fat, protein, etc.)
 ```
 Prompt: "What is currently on bonus at AH?"
 Tool:   ah_get_bonus_offers
-Expect: List of products with original_price, bonus_price, discount_percentage, bonus_mechanism
+Expect: List of products with price (regular), bonus_price, discount_percentage, bonus_mechanism
 ```
 
 ### 4.2 Filtered bonus search
@@ -99,6 +105,18 @@ Expect: List of products with original_price, bonus_price, discount_percentage, 
 Prompt: "What yoghurt is on bonus?"
 Tool:   ah_get_bonus_offers  query=yoghurt
 Expect: Bonus products whose title contains "yoghurt"
+```
+
+### 4.2b Next week's bonus preview
+```
+Prompt: "What's on bonus next week at AH?"
+Tool:   ah_get_bonus_offers  week=next
+Expect: List of products for the upcoming bonus period (typically published a few days before the period starts).
+        First call may take several seconds (one HTTP request per NATIONAL category); subsequent calls within 30m hit the cache.
+        If AH has not yet published next week's bonus, expect an error referencing today's date.
+
+Error case: week=invalid
+Expect: errResult "invalid week ..."
 ```
 
 ### 4.3 Drill into a bonus group
@@ -143,7 +161,7 @@ Expect: Bargains from the nearest store to that postal code
 ```
 Prompt: "Show my AH shopping list"
 Tool:   ah_get_shopping_list
-Expect: JSON array with id, name, product_id, quantity, checked
+Expect: items with name, product_id, quantity and price, and total, regular_total and unpriced
         Note an item_id for step 6.4
 ```
 
@@ -177,23 +195,6 @@ Prereq: free-text item added in step 6.3
 Prompt: "Remove 'verse bloemen' from my shopping list"
 Tool:   ah_remove_from_shopping_list  names=["verse bloemen"]
 Expect: "Removed from shopping list: verse bloemen"
-```
-
-### 6.6 Check an item ⚠️ NOT WORKING
-```
-⚠️ KNOWN BROKEN: The AH v2 Boodschappenlijst API returns listItemId=0 for all items,
-   so per-item check/uncheck is impossible via this endpoint.
-   This can only be done in the AH app directly.
-
-Prereq: item_id from step 6.1
-Prompt: "Mark item <item_id> as checked on my shopping list"
-Tool:   ah_check_shopping_list_item  item_id=<id>  checked=true
-Expect: "Item <id> marked as checked."  ← will fail (no real item IDs)
-```
-
-### 6.7 Uncheck an item ⚠️ NOT WORKING
-```
-⚠️ Same limitation as 6.6 — listItemId is always 0.
 ```
 
 ### 6.8 View favourite lists
@@ -234,7 +235,7 @@ Verify: Run ah_get_shopping_list — should return empty array
 ### 7.1 Add something to search for first
 ```
 Prompt: "Search for appelsap in AH"
-Tool:   ah_search_products  query=appelsap
+Tool:   ah_search_products  queries=["appelsap"]
 Note:   Save a product_id for cart tests
 ```
 
@@ -245,34 +246,12 @@ Tool:   ah_get_cart
 Expect: JSON with id, state, items[], total_price, total_discount
 ```
 
-### 7.3 Cart summary
+### 7.3 Update the cart
 ```
-Prompt: "What is the total of my AH cart?"
-Tool:   ah_get_cart_summary
-Expect: JSON with TotalItems, TotalPrice, TotalDiscount, DeliveryCost
-```
-
-### 7.4 Update cart item
-```
-Prompt: "Add 3 of product <id> to my AH cart"
-Tool:   ah_update_cart_item  product_id=<id>  quantity=3
-Expect: "Product <id> quantity set to 3."
-Verify: ah_get_cart shows the item with quantity=3
-```
-
-### 7.5 Update quantity down
-```
-Prompt: "Change product <id> in my cart to quantity 1"
-Tool:   ah_update_cart_item  product_id=<id>  quantity=1
-Expect: "Product <id> quantity set to 1."
-```
-
-### 7.6 Remove from cart
-```
-Prompt: "Remove product <id> from my cart"
-Tool:   ah_remove_from_cart  product_id=<id>
-Expect: "Product <id> removed from cart."
-Verify: ah_get_cart no longer contains the item
+Prompt: "Put 3 of product <id> in my cart"
+Tool:   ah_update_cart_items  items=[{"product_id":<id>,"quantity":3}]
+Expect: "Cart updated: ..." with the new total. ah_get_cart shows quantity 3.
+Repeat with quantity 0: the product is gone.
 ```
 
 ### 7.7 Shopping list to order
@@ -299,7 +278,7 @@ Verify: ah_get_cart returns empty items array
 ### 8.1 List upcoming orders
 ```
 Prompt: "Show my AH order history"
-Tool:   ah_get_order_history
+Tool:   ah_get_orders
 Expect: Array with id, date, time_window, total_price, status, modifiable
         Note an order_id for step 8.2
 ```
@@ -307,7 +286,7 @@ Expect: Array with id, date, time_window, total_price, status, modifiable
 ### 8.2 List past orders
 ```
 Prompt: "Show my past AH orders"
-Tool:   ah_get_past_orders  limit=10
+Tool:   ah_get_orders past=true  limit=10
 Expect: Array with id, date, time_window, total_price, status
 Note:   Uses CLOSED fulfillment status — returns empty if AH has no closed orders for account
 ```
@@ -322,17 +301,20 @@ Expect: Full item list with product names, quantities, prices
 ### 8.4 Frequent items
 ```
 Prompt: "What do I order most often from AH?"
-Tool:   ah_get_frequent_items  min_order_count=2
-Expect: Products sorted by order_count descending
+Tool:   ah_get_frequent_items  min_count=2
+Expect: Products sorted by count descending, with interval_days, days_since_last and due
+        With due_only=true: only what is probably running out, most overdue first
 Note:   Scans both open and closed fulfillments; returns empty if no order history available
 ```
 
-### 8.5 Edit a submitted order ⚠️ UNCONFIRMED
+### 8.5 Edit a submitted order
 ```
-⚠️ UNCONFIRMED: The API calls succeed (reopen → add → revert) but changes did not
-   appear on the AH website or in ah_get_order_details during testing. This may only
-   work on orders in CONFIRMED state (not UNCONFIRMED). Needs further investigation.
-   Do NOT rely on this for real order modifications until confirmed.
+Note: orderRevert DISCARDS the edits made since orderReopen — that is why changes
+   "did not appear" after reopen → add → revert. Reported in mrserzhan/ah-mcp#19 for a CONFIRMED order:
+   after reopen + add, the active order shows the new item and total; after revert
+   the order is CONFIRMED again with the original items. Keeping edits presumably
+   requires confirming the order in the AH app before its closing time (no API call
+   for that is known); use revert only to abandon an edit.
 
 Prereq: An order from 8.1 where modifiable=true and state=CONFIRMED
 
@@ -343,13 +325,14 @@ Expect: "Order <id> is now unlocked (REOPENED)."
 
 Step B — Update items:
 Prompt: "Add product <id> quantity 2 to the reopened order"
-Tool:   ah_update_order_items  items=[{"product_id":<id>,"quantity":2}]
-Expect: "Order updated: 1 item(s) added/changed, 0 item(s) removed."
+Tool:   ah_update_cart_items  items=[{"product_id":<id>,"quantity":2}]
+Expect: "Cart updated: 1 product(s) set. Total: €… This is a reopened order: confirm it in the AH app …"
 
-Step C — Revert (ALWAYS required, even if editing failed):
-Prompt: "Resubmit order <order_id>"
-Tool:   ah_revert_order  order_id=<id>
-Expect: "Order <id> has been resubmitted. Your delivery is back on schedule."
+Step C — Keep or discard:
+Keep:    confirm the order in the AH app; ah_get_order_details then shows the change
+Discard: Prompt "Discard my edits to order <order_id>"
+         Tool   ah_revert_order  order_id=<id>
+         Expect "Order <id> restored to its previously submitted state; changes made since reopening were discarded."
 ```
 
 ---
@@ -391,23 +374,29 @@ Tool:   ah_login (two calls, same as section 1)
 Expect: URL → browser login → "Login successful! Connected as <Name>."
 ```
 
+### 10.3 Another account (AH_ACCOUNT_EMAIL is set)
+```
+Do:     Log in with an AH account that has another email address
+Expect: "This server is tied to another Albert Heijn account", and your own login still works
+```
+
 ---
 
-## 11. New tools (smoke tests)
+## 11. Other tools (smoke tests)
 
 > Requires authenticated session. Run after `ah_login`.
 
-### 11.1 ah_get_fulfillments
+### 11.1 ah_get_orders
 ```
 Prompt: "Show my open delivery orders"
-Tool:   ah_get_fulfillments (no args)
+Tool:   ah_get_orders (no args)
 Expect: JSON array (may be empty []) with id, date, time_window, total_price, status, modifiable fields.
 ```
 
-### 11.2 ah_get_spotlight_bonus_products
+### 11.2 ah_get_bonus_offers spotlight=true
 ```
 Prompt: "Show me spotlight bonus products"
-Tool:   ah_get_spotlight_bonus_products
+Tool:   ah_get_bonus_offers spotlight=true
 Expect: Non-empty array of bonus products with bonus_price and discount_percentage.
         Try with limit=5 to verify truncation.
 ```
@@ -416,11 +405,11 @@ Expect: Non-empty array of bonus products with bonus_price and discount_percenta
 ```
 Prompt: "Show my personal Bonus Box for this week"
 Tool:   ah_get_bonus_box (no date)
-Expect: sectionType, sectionDescription, bonusGroupOrProducts array.
+Expect: period_start, period_end, maximum_activations and an offers array.
 
 Prompt: "Show my Bonus Box for next week"
 Tool:   ah_get_bonus_box date="next"
-Expect: Different bonusStartDate/bonusEndDate than current week.
+Expect: The next period, or an error if AH has not published it yet.
 
 Prompt: "Show my Bonus Box for 2026-05-05"
 Tool:   ah_get_bonus_box date="2026-05-05"
@@ -430,37 +419,72 @@ Error case: date="invalid"
 Expect: errResult with "invalid date" message.
 ```
 
-### 11.4 ah_get_shopping_list_items
+### 11.3b ah_activate_bonus_box_offers
+```
+⚠️ Cannot be undone and uses up one of the week's activations.
+Prompt: "Activate <offer> in my Bonus Box"
+Expect: The assistant asks for confirmation first. Afterwards the offer is active in the AH app too.
+```
+
+### 11.4 ah_get_favorite_list_items
 ```
 Step 1: Prompt: "List my favourite shopping lists"
         Tool:   ah_get_favorite_lists
         Note:   Copy a list_id from the results.
 
 Step 2: Prompt: "Show items in favourite list <id>"
-        Tool:   ah_get_shopping_list_items list_id="<id>"
+        Tool:   ah_get_favorite_list_items list_id="<id>"
         Expect: Array of {id, product_id, quantity} entries.
 
 Error case: list_id=""
 Expect: errResult "list_id is required"
 ```
 
+### 11.5 Recipes, delivery slots and previously bought
+```
+Prompt: "Find a recipe with chicken and put the ingredients on my shopping list"
+Tools:  ah_search_recipes, ah_add_recipe_to_shopping_list
+
+Prompt: "When can AH deliver tomorrow?"
+Tool:   ah_get_delivery_slots date=<tomorrow>
+Expect: Slots in Dutch time for your own address, with prices.
+
+Prompt: "Which cheese have I bought before?"
+Tool:   ah_get_previously_bought query=kaas
+
+Prompt: "Does anything at AH need my attention?"
+Tool:   ah_get_overview
+Expect: The same orders, deadlines and Bonus Box activations as in the AH app.
+
+Prompt: "Tick the milk off my list"
+Tool:   ah_check_shopping_list_items
+Expect: It is ticked off in the AH app too.
+
+Prompt: "Put my favourite list <name> in the cart"
+Tool:   ah_favorite_list_to_order list_id="<id>"
+Expect: "Cart updated: …", and the products in the cart of the AH app.
+```
+
 ---
 
-## Coverage summary
+## 12. MCP Events
 
-> Tested: **Claude Desktop, stdio mode only.**
+### 12.1 Claude Code
+```
+Start:  CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude   (server added over stdio or HTTP, not as a claude.ai connector)
+Prompt: "Which MCP events can you subscribe to? Subscribe to product.bonus_started for product <id>"
+Expect: The eight events from the README, then a permission prompt for the subscription
+```
 
-| Category | Tools | Status |
-|---|---|---|
-| Auth | ah_login, ah_logout | ✅ |
-| Member | ah_get_member_profile | ✅ |
-| Products | ah_search_products, ah_search_products_filtered, ah_get_product, ah_get_bonus_offers, ah_get_spotlight_bonus_products, ah_get_bonus_box, ah_get_bonus_group_products | ✅ |
-| Stores | ah_search_stores, ah_get_last_chance_items | ✅ |
-| Shopping list | ah_get_shopping_list, ah_add_to_shopping_list, ah_add_free_text_to_shopping_list, ah_remove_from_shopping_list, ah_clear_shopping_list, ah_shopping_list_to_order, ah_get_favorite_lists, ah_get_shopping_list_items, ah_add_to_favorite_list, ah_remove_from_favorite_list | ✅ |
-| Shopping list | ah_check_shopping_list_item | ⚠️ broken (listItemId=0) |
-| Cart | ah_get_cart, ah_get_cart_summary, ah_update_cart_item, ah_remove_from_cart, ah_clear_cart | ✅ |
-| Order history | ah_get_fulfillments, ah_get_order_history, ah_get_past_orders, ah_get_order_details, ah_get_frequent_items | ✅ |
-| Order editing | ah_reopen_order, ah_update_order_items, ah_revert_order | ⚠️ unconfirmed |
-| Receipts | ah_get_receipts, ah_get_receipt_details | ✅ |
+### 12.2 Any HTTP client
+```
+Request: POST /mcp  {"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"bonus.week_published","cursor":null}}
+Expect:  events: [], a cursor and nextPollMs. Polling again with that cursor returns what happened since.
+```
 
-**Total: 32 tools**
+### 12.3 ChatGPT
+```
+Prereq: A public server, connected in ChatGPT with OAuth
+Prompt: "Tell me when the next AH bonus week is published"
+Expect: ChatGPT subscribes by webhook; the server log has no "webhook" errors
+```

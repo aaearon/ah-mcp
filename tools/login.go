@@ -3,12 +3,10 @@ package tools
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"runtime"
 	"sync"
 
-	appie "github.com/gwillem/appie-go"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -30,43 +28,6 @@ func openBrowser(url string) {
 	}()
 }
 
-// Deps holds the dependencies injected into every tool handler.
-type Deps struct {
-	// TokensPath is the path to the tokens.json file.
-	TokensPath string
-	// CallbackHost is the base URL for the OAuth callback server (e.g. http://localhost:9876).
-	CallbackHost string
-	// CallbackPort is the port the temporary OAuth proxy listens on.
-	CallbackPort int
-	// RemoteMode disables automatic browser opening during login.
-	// Set this when the server runs on a machine without a display (remote/cloud).
-	RemoteMode bool
-	// GetClient returns the authenticated appie client.
-	GetClient func() (*appie.Client, error)
-	// ReloadClient recreates the client from the tokens file.
-	ReloadClient func() (*appie.Client, error)
-	// IsAuthenticated checks whether valid tokens are on disk.
-	IsAuthenticated func() bool
-	// StartOAuthFlow starts the proxy and returns (loginURL, doneChan, err).
-	StartOAuthFlow func(ctx context.Context) (string, <-chan error, error)
-	// RefreshIfNeeded refreshes the access token if it is close to expiry.
-	RefreshIfNeeded func(ctx context.Context) error
-	// Server is the MCP server instance (kept for future use).
-	Server *server.MCPServer
-	// ServerVersion is the build version of the MCP server binary.
-	ServerVersion string
-	// AppieVersion is the version of the appie-go library in use.
-	AppieVersion string
-}
-
-func notAuthResult() *mcp.CallToolResult {
-	return mcp.NewToolResultError(`{"error":"not_authenticated","message":"Not logged in. Call ah_login first."}`)
-}
-
-func errResult(msg string) *mcp.CallToolResult {
-	return mcp.NewToolResultError(msg)
-}
-
 // oauthFlow tracks an in-progress OAuth flow across tool calls.
 // ah_login call 1 → starts the flow, returns the URL immediately.
 // ah_login call 2 → checks whether the browser callback was received.
@@ -81,6 +42,7 @@ var oauthFlow struct {
 func RegisterLoginTool(s *server.MCPServer, deps Deps) {
 	registerLogout(s, deps)
 	tool := mcp.NewTool("ah_login",
+		switchingTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Log In"),
 		mcp.WithDescription(
 			"Log in to Albert Heijn. "+
@@ -96,6 +58,7 @@ func RegisterLoginTool(s *server.MCPServer, deps Deps) {
 
 func registerLogout(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_logout",
+		changingTool,
 		mcp.WithTitleAnnotation("Albert Heijn: Log Out"),
 		mcp.WithDescription(
 			"Log out of Albert Heijn by deleting the stored tokens. "+
@@ -107,11 +70,9 @@ func registerLogout(s *server.MCPServer, deps Deps) {
 		if !deps.IsAuthenticated() {
 			return mcp.NewToolResultText("Already logged out (no active session)."), nil
 		}
-		if err := os.Remove(deps.TokensPath); err != nil && !os.IsNotExist(err) {
-			return errResult(fmt.Sprintf("Failed to remove tokens: %v", err)), nil
+		if err := deps.Logout(); err != nil {
+			return errResult(fmt.Sprintf("Failed to log out: %v", err)), nil
 		}
-		// Reset the in-memory client so the next call gets a fresh unauthenticated state.
-		deps.ReloadClient() //nolint:errcheck — error just means no tokens, which is expected
 		// Also reset any in-progress OAuth flow.
 		oauthFlow.Lock()
 		oauthFlow.active = false
@@ -121,9 +82,9 @@ func registerLogout(s *server.MCPServer, deps Deps) {
 }
 
 func loginSuccess(ctx context.Context, deps Deps) (*mcp.CallToolResult, error) {
-	c, err := deps.ReloadClient()
+	c, err := deps.GetClient()
 	if err != nil {
-		return errResult(fmt.Sprintf("Login succeeded but could not reload client: %v", err)), nil
+		return errResult(fmt.Sprintf("Login succeeded but could not create the client: %v", err)), nil
 	}
 	member, err := c.GetMember(ctx)
 	if err != nil {
@@ -133,7 +94,9 @@ func loginSuccess(ctx context.Context, deps Deps) (*mcp.CallToolResult, error) {
 }
 
 func handleLogin(ctx context.Context, deps Deps) (*mcp.CallToolResult, error) {
-	// Already authenticated — report immediately.
+	if deps.IsAuthenticated() {
+		_ = deps.RefreshIfNeeded(ctx) // a refusal shows in IsAuthenticated
+	}
 	if deps.IsAuthenticated() {
 		c, err := deps.GetClient()
 		if err != nil {
@@ -169,7 +132,7 @@ func handleLogin(ctx context.Context, deps Deps) (*mcp.CallToolResult, error) {
 	}
 
 	// Start the OAuth proxy.
-	loginURL, done, err := deps.StartOAuthFlow(ctx)
+	loginURL, done, err := deps.StartOAuthFlow()
 	if err != nil {
 		oauthFlow.Unlock()
 		return errResult(fmt.Sprintf("Failed to start OAuth flow: %v", err)), nil
