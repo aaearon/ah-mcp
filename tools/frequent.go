@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	appie "github.com/gwillem/appie-go"
@@ -92,7 +91,7 @@ func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 			source: cmp.Or(req.GetString("source", ""), "all"),
 			// min_order_count is the old name of min_count.
 			minCount: req.GetInt("min_count", req.GetInt("min_order_count", 3)),
-			limit:    min(max(req.GetInt("limit", 50), 1), 200),
+			limit:    limitArg(req, 50, 200),
 			dueOnly:  req.GetBool("due_only", false),
 		}
 		if !slices.Contains([]string{"all", "online", "in_store"}, p.source) {
@@ -112,7 +111,6 @@ func registerGetFrequentItems(s *server.MCPServer, deps Deps) {
 func collectFrequentItems(ctx context.Context, c *appie.Client, p frequentParams, today time.Time) (*frequentResult, error) {
 	from := today.AddDate(0, -p.months, 0).Format(time.DateOnly)
 	res := &frequentResult{FromDate: from}
-	sem := make(chan struct{}, frequentConcurrency)
 
 	var purchases []purchase
 	var failures []error
@@ -130,7 +128,7 @@ func collectFrequentItems(ctx context.Context, c *appie.Client, p frequentParams
 			failures = append(failures, err)
 			return
 		}
-		got, err := fetchPurchases(sem, fetches)
+		got, err := fetchPurchases(fetches)
 		*read = len(got)
 		purchases = append(purchases, got...)
 		if failed := len(fetches) - len(got); failed > 0 {
@@ -153,26 +151,18 @@ func collectFrequentItems(ctx context.Context, c *appie.Client, p frequentParams
 
 	res.Products = countPurchases(purchases, p, dutchDate(today))
 	nameStoreProducts(ctx, c, res.Products)
-	sortProducts(res.Products, p.dueOnly) // names may have changed
+	sortFrequent(res.Products, p.dueOnly) // names may have changed
 	return res, nil
 }
 
-// fetchPurchases runs the fetches, limited by sem. It returns the purchases that
+// fetchPurchases runs the fetches, a few at a time. It returns the purchases that
 // could be read, in order, and one of the errors of those that could not.
-func fetchPurchases(sem chan struct{}, fetches []func() (purchase, error)) ([]purchase, error) {
+func fetchPurchases(fetches []func() (purchase, error)) ([]purchase, error) {
 	results := make([]purchase, len(fetches))
 	errs := make([]error, len(fetches))
-	var wg sync.WaitGroup
-	for i, fetch := range fetches {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			results[i], errs[i] = fetch()
-		}()
-	}
-	wg.Wait()
+	parallel(len(fetches), frequentConcurrency, func(i int) {
+		results[i], errs[i] = fetches[i]()
+	})
 
 	var got []purchase
 	var lastErr error
@@ -361,7 +351,7 @@ func countPurchases(purchases []purchase, p frequentParams, today string) []freq
 		}
 		results = append(results, s.frequentProduct)
 	}
-	sortProducts(results, p.dueOnly)
+	sortFrequent(results, p.dueOnly)
 	return results[:min(len(results), p.limit)]
 }
 
@@ -395,27 +385,18 @@ func daysBetween(from, to string) int {
 	return int(b.Sub(a).Hours() / 24)
 }
 
-// sortProducts sorts by how often a product was bought, or with dueOnly by how
+// sortFrequent sorts by how often a product was bought, or with dueOnly by how
 // overdue it is: days since the last purchase relative to the interval.
-func sortProducts(products []frequentProduct, dueOnly bool) {
-	if !dueOnly {
-		sortFrequent(products)
-		return
-	}
+func sortFrequent(products []frequentProduct, dueOnly bool) {
 	slices.SortFunc(products, func(a, b frequentProduct) int {
+		var order int
+		if dueOnly {
+			order = cmp.Compare(b.DaysSinceLast*a.IntervalDays, a.DaysSinceLast*b.IntervalDays)
+		} else {
+			order = cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(b.LastBoughtDate, a.LastBoughtDate))
+		}
 		return cmp.Or(
-			cmp.Compare(b.DaysSinceLast*a.IntervalDays, a.DaysSinceLast*b.IntervalDays),
-			cmp.Compare(a.ProductName, b.ProductName),
-			cmp.Compare(a.ProductID, b.ProductID),
-		)
-	})
-}
-
-func sortFrequent(products []frequentProduct) {
-	slices.SortFunc(products, func(a, b frequentProduct) int {
-		return cmp.Or(
-			cmp.Compare(b.Count, a.Count),
-			cmp.Compare(b.LastBoughtDate, a.LastBoughtDate),
+			order,
 			cmp.Compare(a.ProductName, b.ProductName),
 			cmp.Compare(a.ProductID, b.ProductID),
 		)
