@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	appie "github.com/gwillem/appie-go"
@@ -22,8 +23,11 @@ type recordedRequest struct {
 // fakeAH serves canned AH API responses. handle returns the JSON response body.
 func fakeAH(t *testing.T, handle func(r recordedRequest) (int, string)) (*server.MCPServer, *[]recordedRequest) {
 	t.Helper()
+	var mu sync.Mutex
 	var reqs []recordedRequest
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		body, _ := io.ReadAll(r.Body)
 		rec := recordedRequest{r.Method, r.URL.Path, string(body)}
 		reqs = append(reqs, rec)

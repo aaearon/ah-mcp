@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	appie "github.com/gwillem/appie-go"
@@ -19,8 +20,11 @@ func fakeAHLists(t *testing.T, handle func(r recordedRequest) (int, string)) (*s
 	t.Helper()
 	GlobalCache.Invalidate("")
 	t.Cleanup(func() { GlobalCache.Invalidate("") })
+	var mu sync.Mutex
 	var reqs []recordedRequest
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		body, _ := io.ReadAll(r.Body)
 		rec := recordedRequest{r.Method, r.URL.RequestURI(), string(body)}
 		reqs = append(reqs, rec)

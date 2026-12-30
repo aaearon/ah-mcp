@@ -19,6 +19,7 @@ import (
 type eventFixture struct {
 	products, open, closed, receipts, periods string
 	loggedOut                                 bool
+	box                                       map[string]int // offers by start of the period
 	types                                     map[string]events.Type
 }
 
@@ -33,6 +34,14 @@ func newEventFixture(t *testing.T) *eventFixture {
 			fmt.Fprintf(w, `{"periods":[%s]}`, f.periods)
 		case strings.Contains(string(body), "posReceiptsPage"):
 			fmt.Fprintf(w, `{"data":{"posReceiptsPage":{"posReceipts":[%s]}}}`, f.receipts)
+		case strings.Contains(string(body), "bonusPersonalPromotionBundles"):
+			offers := ""
+			for start, n := range f.box {
+				if strings.Contains(string(body), `"periodStart":"`+start+`"`) {
+					offers = strings.TrimSuffix(strings.Repeat(`{"title":"Kaas","activationStatus":"ACTIVATABLE"},`, n), ",")
+				}
+			}
+			fmt.Fprintf(w, `{"data":{"bonusPersonalPromotionBundles":[{"maximumActivations":5}],"bonusPromotions":[%s]}}`, offers)
 		case strings.Contains(string(body), "CLOSED"):
 			fmt.Fprintf(w, `{"data":{"orderFulfillments":{"result":[%s]}}}`, f.closed)
 		default:

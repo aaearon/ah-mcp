@@ -57,35 +57,35 @@ Expect: JSON with name, email, bonus_card_number (masked: ****1234)
 ### 3.1 Basic Dutch search
 ```
 Prompt: "Search for melk in AH"
-Tool:   ah_search_products  query=melk
+Tool:   ah_search_products  queries=["melk"]
 Expect: List of milk products with id, title, price, is_bonus
 ```
 
 ### 3.2 English search
 ```
 Prompt: "Search for chicken in AH, show 5 results"
-Tool:   ah_search_products  query=chicken  limit=5
+Tool:   ah_search_products  queries=["chicken"]  limit=5
 Expect: Up to 5 chicken products
 ```
 
 ### 3.3 Filtered search — bonus only
 ```
 Prompt: "Search for kaas that is currently on promotion"
-Tool:   ah_search_products_filtered  query=kaas  bonus=true
+Tool:   ah_search_products  queries=["kaas"]  bonus=true
 Expect: Only products where is_bonus=true
 ```
 
 ### 3.4 Single product detail
 ```
 Prompt: "Give me full details for product <id from 3.1>"
-Tool:   ah_get_product  product_id=<id>
+Tool:   ah_get_products  product_ids=[<id>]
 Expect: Full product with brand, category, nutri_score, unit_size, image_url
 ```
 
 ### 3.5 Product with nutritional info
 ```
 Prompt: "Show me the nutritional values for product <id>"
-Tool:   ah_get_product  product_id=<id>  include_nutritional_info=true
+Tool:   ah_get_products  product_ids=[<id>]  include_nutritional_info=true
 Expect: Same as 3.4 plus nutritional_info array (calories, fat, protein, etc.)
 ```
 
@@ -235,7 +235,7 @@ Verify: Run ah_get_shopping_list — should return empty array
 ### 7.1 Add something to search for first
 ```
 Prompt: "Search for appelsap in AH"
-Tool:   ah_search_products  query=appelsap
+Tool:   ah_search_products  queries=["appelsap"]
 Note:   Save a product_id for cart tests
 ```
 
@@ -246,34 +246,12 @@ Tool:   ah_get_cart
 Expect: JSON with id, state, items[], total_price, total_discount
 ```
 
-### 7.3 Cart summary
+### 7.3 Update the cart
 ```
-Prompt: "What is the total of my AH cart?"
-Tool:   ah_get_cart_summary
-Expect: JSON with TotalItems, TotalPrice, TotalDiscount, DeliveryCost
-```
-
-### 7.4 Update cart item
-```
-Prompt: "Add 3 of product <id> to my AH cart"
-Tool:   ah_update_cart_item  product_id=<id>  quantity=3
-Expect: "Product <id> quantity set to 3."
-Verify: ah_get_cart shows the item with quantity=3
-```
-
-### 7.5 Update quantity down
-```
-Prompt: "Change product <id> in my cart to quantity 1"
-Tool:   ah_update_cart_item  product_id=<id>  quantity=1
-Expect: "Product <id> quantity set to 1."
-```
-
-### 7.6 Remove from cart
-```
-Prompt: "Remove product <id> from my cart"
-Tool:   ah_remove_from_cart  product_id=<id>
-Expect: "Product <id> removed from cart."
-Verify: ah_get_cart no longer contains the item
+Prompt: "Put 3 of product <id> in my cart"
+Tool:   ah_update_cart_items  items=[{"product_id":<id>,"quantity":3}]
+Expect: "Cart updated: ..." with the new total. ah_get_cart shows quantity 3.
+Repeat with quantity 0: the product is gone.
 ```
 
 ### 7.7 Shopping list to order
@@ -300,7 +278,7 @@ Verify: ah_get_cart returns empty items array
 ### 8.1 List upcoming orders
 ```
 Prompt: "Show my AH order history"
-Tool:   ah_get_order_history
+Tool:   ah_get_orders
 Expect: Array with id, date, time_window, total_price, status, modifiable
         Note an order_id for step 8.2
 ```
@@ -308,7 +286,7 @@ Expect: Array with id, date, time_window, total_price, status, modifiable
 ### 8.2 List past orders
 ```
 Prompt: "Show my past AH orders"
-Tool:   ah_get_past_orders  limit=10
+Tool:   ah_get_orders past=true  limit=10
 Expect: Array with id, date, time_window, total_price, status
 Note:   Uses CLOSED fulfillment status — returns empty if AH has no closed orders for account
 ```
@@ -323,7 +301,7 @@ Expect: Full item list with product names, quantities, prices
 ### 8.4 Frequent items
 ```
 Prompt: "What do I order most often from AH?"
-Tool:   ah_get_frequent_items  min_order_count=2
+Tool:   ah_get_frequent_items  min_count=2
 Expect: Products sorted by order_count descending
 Note:   Scans both open and closed fulfillments; returns empty if no order history available
 ```
@@ -346,7 +324,7 @@ Expect: "Order <id> is now unlocked (REOPENED)."
 
 Step B — Update items:
 Prompt: "Add product <id> quantity 2 to the reopened order"
-Tool:   ah_update_order_items  items=[{"product_id":<id>,"quantity":2}]
+Tool:   ah_update_cart_items  items=[{"product_id":<id>,"quantity":2}]
 Expect: "Order updated: 1 item(s) added/changed, 0 item(s) removed."
 
 Step C — Keep or discard:
@@ -401,17 +379,17 @@ Expect: URL → browser login → "Login successful! Connected as <Name>."
 
 > Requires authenticated session. Run after `ah_login`.
 
-### 11.1 ah_get_fulfillments
+### 11.1 ah_get_orders
 ```
 Prompt: "Show my open delivery orders"
-Tool:   ah_get_fulfillments (no args)
+Tool:   ah_get_orders (no args)
 Expect: JSON array (may be empty []) with id, date, time_window, total_price, status, modifiable fields.
 ```
 
-### 11.2 ah_get_spotlight_bonus_products
+### 11.2 ah_get_bonus_offers spotlight=true
 ```
 Prompt: "Show me spotlight bonus products"
-Tool:   ah_get_spotlight_bonus_products
+Tool:   ah_get_bonus_offers spotlight=true
 Expect: Non-empty array of bonus products with bonus_price and discount_percentage.
         Try with limit=5 to verify truncation.
 ```
@@ -441,14 +419,14 @@ Prompt: "Activate <offer> in my Bonus Box"
 Expect: The assistant asks for confirmation first. Afterwards the offer is active in the AH app too.
 ```
 
-### 11.4 ah_get_shopping_list_items
+### 11.4 ah_get_favorite_list_items
 ```
 Step 1: Prompt: "List my favourite shopping lists"
         Tool:   ah_get_favorite_lists
         Note:   Copy a list_id from the results.
 
 Step 2: Prompt: "Show items in favourite list <id>"
-        Tool:   ah_get_shopping_list_items list_id="<id>"
+        Tool:   ah_get_favorite_list_items list_id="<id>"
         Expect: Array of {id, product_id, quantity} entries.
 
 Error case: list_id=""
@@ -458,7 +436,7 @@ Expect: errResult "list_id is required"
 ### 11.5 Recipes, delivery slots and previously bought
 ```
 Prompt: "Find a recipe with chicken and put the ingredients on my shopping list"
-Tools:  ah_search_recipes, ah_get_recipe, ah_search_products_bulk, ah_add_to_shopping_list
+Tools:  ah_search_recipes, ah_get_recipe, ah_search_products, ah_add_to_shopping_list
 
 Prompt: "When can AH deliver tomorrow?"
 Tool:   ah_get_delivery_slots date=<tomorrow>
@@ -484,23 +462,3 @@ Expect: The four events from the README, then a permission prompt for the subscr
 Request: POST /mcp  {"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"bonus.week_published","cursor":null}}
 Expect:  events: [], a cursor and nextPollMs. Polling again with that cursor returns what happened since.
 ```
-
----
-
-## Coverage summary
-
-> Tested: **Claude Desktop, stdio mode only.**
-
-| Category | Tools | Status |
-|---|---|---|
-| Auth | ah_login, ah_logout | ✅ |
-| Member | ah_get_member_profile | ✅ |
-| Products | ah_search_products, ah_search_products_filtered, ah_get_product, ah_get_bonus_offers, ah_get_spotlight_bonus_products, ah_get_bonus_box, ah_get_bonus_group_products | ✅ |
-| Stores | ah_search_stores, ah_get_last_chance_items | ✅ |
-| Shopping list | ah_get_shopping_list, ah_add_to_shopping_list, ah_add_free_text_to_shopping_list, ah_remove_from_shopping_list, ah_clear_shopping_list, ah_shopping_list_to_order, ah_get_favorite_lists, ah_get_shopping_list_items, ah_add_to_favorite_list, ah_remove_from_favorite_list | ✅ |
-| Shopping list | ah_favorite_list_to_order, ah_clear_favorite_list | not yet tested with a real account |
-| Cart | ah_get_cart, ah_get_cart_summary, ah_update_cart_item, ah_remove_from_cart, ah_clear_cart | ✅ |
-| Order history | ah_get_fulfillments, ah_get_order_history, ah_get_past_orders, ah_get_order_details, ah_get_frequent_items | ✅ |
-| Order editing | ah_reopen_order, ah_update_order_items, ah_revert_order | ⚠️ unconfirmed |
-| Receipts | ah_get_receipts, ah_get_receipt_details | ✅ |
-

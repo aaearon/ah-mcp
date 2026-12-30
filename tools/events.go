@@ -19,6 +19,7 @@ import (
 
 const (
 	maxWatchedProducts = 20
+	noOrderInterval    = 30 * time.Minute
 	receiptWindow      = 25 // receipts compared per check
 )
 
@@ -29,12 +30,26 @@ func EventTypes(deps Deps) []events.Type {
 			Name:  "bonus.week_published",
 			Title: "Next bonus week published",
 			Description: "Albert Heijn published the offers of a new bonus week, usually a few days before it starts. " +
-				"Use ah_get_bonus_offers (week='next' before the start date) to read them.",
+				"Use ah_get_bonus_offers to read them, with week='next' before the start date, " +
+				"and previously_bought=true for what the user usually buys.",
 			InputSchema:   objectSchema(nil),
 			PayloadSchema: objectSchema(map[string]any{"start_date": dateSchema, "end_date": dateSchema}, "start_date", "end_date"),
-			Interval:      30 * time.Minute,
+			Interval:      time.Hour,
 			ParseArgs:     noArgs,
 			Check:         withClient(deps, checkBonusWeek),
+		},
+		{
+			Name:  "bonus_box.published",
+			Title: "New Bonus Box",
+			Description: "The member's personal Bonus Box of a new bonus week is available, with offers to choose from. " +
+				"Use ah_get_bonus_box with the start_date to see them. Activating offers is limited and cannot be undone, so it is up to the user.",
+			InputSchema: objectSchema(nil),
+			PayloadSchema: objectSchema(map[string]any{
+				"start_date": dateSchema, "end_date": dateSchema, "offers": intSchema, "activations_left": intSchema,
+			}, "start_date", "end_date", "offers", "activations_left"),
+			Interval:  time.Hour,
+			ParseArgs: noArgs,
+			Check:     withClient(deps, checkBonusBox),
 		},
 		{
 			Name:  "product.bonus_started",
@@ -52,7 +67,7 @@ func EventTypes(deps Deps) []events.Type {
 				"product_id": intSchema, "title": stringSchema, "bonus_mechanism": stringSchema,
 				"price": numberSchema, "bonus_price": numberSchema,
 			}, "product_id", "title"),
-			Interval:  15 * time.Minute,
+			Interval:  time.Hour,
 			ParseArgs: productArgs,
 			Check:     withClient(deps, checkProducts),
 		},
@@ -61,14 +76,59 @@ func EventTypes(deps Deps) []events.Type {
 			Title: "Order status changed",
 			Description: "An online order was placed, or its delivery status changed, for example to DELIVERED. " +
 				"Use ah_get_order_details to read the order.",
-			InputSchema: objectSchema(nil),
+			InputSchema: objectSchema(map[string]any{
+				"statuses": map[string]any{
+					"type": "array", "items": map[string]any{"type": "string", "enum": orderStatuses},
+					"description": "Only changes to one of these statuses; all if left out",
+				},
+			}),
 			PayloadSchema: objectSchema(map[string]any{
 				"order_id": intSchema, "status": stringSchema, "previous_status": stringSchema,
 				"delivery_date": stringSchema, "time_window": stringSchema,
 			}, "order_id", "status"),
-			Interval:  5 * time.Minute,
-			ParseArgs: noArgs,
+			Interval:  noOrderInterval,
+			ParseArgs: orderArgs,
 			Check:     withClient(deps, checkOrders),
+		},
+		{
+			Name:  "order.closing_soon",
+			Title: "Order closes soon",
+			Description: "The deadline for changing an online order is near. After it, products can no longer be added or removed. " +
+				"If status is REOPENED, the user has not confirmed the changes to the order yet, which is only possible in the AH app.",
+			InputSchema: objectSchema(map[string]any{
+				"hours_before": map[string]any{
+					"type": "integer", "minimum": 1, "maximum": maxHoursBefore, "default": defaultHoursBefore,
+					"description": "How many hours before the deadline",
+				},
+			}),
+			PayloadSchema: objectSchema(map[string]any{
+				"order_id": intSchema, "status": stringSchema, "closing_time": map[string]any{"type": "string", "format": "date-time"},
+				"delivery_date": stringSchema, "total_price": numberSchema,
+			}, "order_id", "status", "closing_time"),
+			Interval:  noOrderInterval,
+			ParseArgs: closingArgs,
+			Check:     withClient(deps, checkClosing),
+		},
+		{
+			Name:  "delivery_slot.available",
+			Title: "Delivery slot available",
+			Description: "A delivery slot for the user's address became available on the given day, for example because another customer cancelled. " +
+				"Slots that are available at the start of the subscription are not reported: see ah_get_delivery_slots. " +
+				"Choosing a slot is only possible in the AH app.",
+			InputSchema: objectSchema(map[string]any{
+				"date": map[string]any{"type": "string", "format": "date", "description": "The day of the delivery (YYYY-MM-DD)"},
+				"from": map[string]any{"type": "string", "description": "Earliest start of the slot, Dutch time (HH:MM)"},
+				"to":   map[string]any{"type": "string", "description": "Latest end of the slot, Dutch time (HH:MM)"},
+			}, "date"),
+			PayloadSchema: objectSchema(map[string]any{
+				"date": dateSchema,
+				"slots": map[string]any{"type": "array", "items": objectSchema(map[string]any{
+					"start": stringSchema, "end": stringSchema, "price": numberSchema,
+				}, "start", "end")},
+			}, "date", "slots"),
+			Interval:  10 * time.Minute,
+			ParseArgs: slotArgs,
+			Check:     withClient(deps, checkSlots),
 		},
 		{
 			Name:        "receipt.created",
@@ -78,7 +138,7 @@ func EventTypes(deps Deps) []events.Type {
 			PayloadSchema: objectSchema(map[string]any{
 				"receipt_id": stringSchema, "date": stringSchema, "total_amount": numberSchema,
 			}, "receipt_id", "date", "total_amount"),
-			Interval:  10 * time.Minute,
+			Interval:  30 * time.Minute,
 			ParseArgs: noArgs,
 			Check:     withClient(deps, checkReceipts),
 		},
@@ -238,7 +298,11 @@ func checkProducts(ctx context.Context, c *appie.Client, raw json.RawMessage, pr
 	return res, nil
 }
 
-func checkOrders(ctx context.Context, c *appie.Client, _ json.RawMessage, prev events.State) (events.Result, error) {
+func checkOrders(ctx context.Context, c *appie.Client, raw json.RawMessage, prev events.State) (events.Result, error) {
+	var args orderEventArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return events.Result{}, err
+	}
 	orders, err := c.GetFulfillments(ctx)
 	if err != nil {
 		return events.Result{}, err
@@ -264,7 +328,7 @@ func checkOrders(ctx context.Context, c *appie.Client, _ json.RawMessage, prev e
 		if isOpen {
 			res.State[key] = value
 		}
-		if prev == nil || value == old {
+		if prev == nil || value == old || len(args.Statuses) > 0 && !slices.Contains(args.Statuses, o.Status) {
 			continue
 		}
 		data := map[string]any{"order_id": o.OrderID, "status": o.Status}

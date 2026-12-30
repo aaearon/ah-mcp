@@ -1,7 +1,9 @@
 package tools
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -105,6 +107,40 @@ func formatDeliverySlots(days []ahSlotDay, date string, availableOnly bool, n in
 	return out[:min(n, len(out))], nil
 }
 
+var errNoAddress = errors.New("the AH account has no complete address; add it in the AH app to see delivery slots")
+
+// getDeliverySlots fetches the slots for the member's own address.
+func getDeliverySlots(ctx context.Context, c *appie.Client) ([]ahSlotDay, error) {
+	var member *appie.Member
+	if err := withRetry(ctx, "ah_get_delivery_slots", func() (err error) {
+		member, err = c.GetMember(ctx)
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("get member address: %w", err)
+	}
+	a := member.Address
+	if a.PostalCode == "" || a.HouseNumber == 0 || a.Street == "" || a.City == "" {
+		return nil, errNoAddress
+	}
+	address := map[string]any{
+		"city":        a.City,
+		"countryCode": cmp.Or(a.CountryCode, "NL"),
+		"houseNumber": a.HouseNumber,
+		"postalCode":  a.PostalCode,
+		"street":      a.Street,
+	}
+	if a.HouseNumberExtra != "" {
+		address["houseNumberExtra"] = a.HouseNumberExtra
+	}
+	var resp struct {
+		OrderDeliverySlots []ahSlotDay `json:"orderDeliverySlots"`
+	}
+	err := withRetry(ctx, "ah_get_delivery_slots", func() error {
+		return c.DoGraphQL(ctx, deliverySlotsQuery, map[string]any{"address": address}, &resp)
+	})
+	return resp.OrderDeliverySlots, err
+}
+
 // RegisterDeliveryTools registers delivery-related MCP tools.
 func RegisterDeliveryTools(s *server.MCPServer, deps Deps) {
 	tool := mcp.NewTool("ah_get_delivery_slots",
@@ -135,46 +171,15 @@ func RegisterDeliveryTools(s *server.MCPServer, deps Deps) {
 		availableOnly := req.GetBool("available_only", true)
 		days := min(max(req.GetInt("days", 7), 1), 14)
 
-		var member *appie.Member
-		if err := withRetry(ctx, "ah_get_delivery_slots", func() error {
-			var e error
-			member, e = c.GetMember(ctx)
-			return e
-		}); err != nil {
-			return errResult(fmt.Sprintf("Failed to get member address: %v", err)), nil
-		}
-		a := member.Address
-		if a.PostalCode == "" || a.HouseNumber == 0 || a.Street == "" || a.City == "" {
-			return errResult("Your AH account has no complete address; add it in the AH app to see delivery slots."), nil
-		}
-		country := a.CountryCode
-		if country == "" {
-			country = "NL"
-		}
-		address := map[string]any{
-			"city":        a.City,
-			"countryCode": country,
-			"houseNumber": a.HouseNumber,
-			"postalCode":  a.PostalCode,
-			"street":      a.Street,
-		}
-		if a.HouseNumberExtra != "" {
-			address["houseNumberExtra"] = a.HouseNumberExtra
-		}
-
-		var resp struct {
-			OrderDeliverySlots []ahSlotDay `json:"orderDeliverySlots"`
-		}
-		if err := withRetry(ctx, "ah_get_delivery_slots", func() error {
-			return c.DoGraphQL(ctx, deliverySlotsQuery, map[string]any{"address": address}, &resp)
-		}); err != nil {
+		slots, err := getDeliverySlots(ctx, c)
+		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get delivery slots: %v", err)), nil
 		}
-		if len(resp.OrderDeliverySlots) == 0 {
+		if len(slots) == 0 {
 			return mcp.NewToolResultText("AH offers no delivery slots for the address of your account."), nil
 		}
 
-		result, err := formatDeliverySlots(resp.OrderDeliverySlots, date, availableOnly, days)
+		result, err := formatDeliverySlots(slots, date, availableOnly, days)
 		if err != nil {
 			return errResult(err.Error()), nil
 		}

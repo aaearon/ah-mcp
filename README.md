@@ -251,82 +251,73 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | `ah_login` | Log in via browser OAuth. First call returns a URL; call again after completing login. |
 | `ah_logout` | Delete stored tokens to log out or switch accounts. |
 
-### Products
+### Products and offers
 
 | Tool | Description |
 |---|---|
-| `ah_search_products` | Search products by keyword (Dutch terms preferred). |
-| `ah_search_products_filtered` | Search with optional `bonus=true` filter for on-sale items only. |
-| `ah_get_product` | Full detail for one product by ID. Add `include_nutritional_info=true` for calories, fat, protein, etc. |
-| `ah_get_bonus_offers` | Bonus/promotional offers. Optional `week='next'` to preview next week. Optional keyword filter. |
-| `ah_get_spotlight_bonus_products` | Curated featured/spotlight bonus subset. Optional `limit`. |
-| `ah_get_bonus_box` | Personalized weekly Bonus Box offers. Optional `date` (empty, `next`, or any `YYYY-MM-DD` in the week). |
-| `ah_activate_bonus_box_offers` | Activate Bonus Box offers by ID. Limited per week and cannot be undone. Requires `confirm=yes`. |
-| `ah_get_bonus_group_products` | All products in a specific bonus deal group (e.g. "2+1 gratis"). Use `segment_id` from `ah_get_bonus_offers`, and `week='next'` for next week's offers. |
-| `ah_get_last_chance_items` | Vandaag-af / clearance items from a specific store. |
-| `ah_search_stores` | Find AH stores near a postal code (or your registered address). |
-| `ah_get_previously_bought` | Everything you bought before, online and in store. Optional `query`, `limit`, `page`. |
+| `ah_search_products` | Search up to 10 keywords at once; Dutch terms work best. `bonus=true` for products on bonus only. |
+| `ah_get_products` | Details of up to 20 products by ID. `include_nutritional_info=true` adds calories, fat, protein, etc. |
+| `ah_get_previously_bought` | Everything you bought before, online and in store. Optional `query`. |
+| `ah_get_frequent_items` | What you buy most, counted over online orders and store receipts of the last months. |
+| `ah_get_bonus_offers` | Bonus offers of this week, or `week=next`. `previously_bought=true` for what you bought before, `spotlight=true` for AH's featured offers. |
+| `ah_get_bonus_group_products` | All products in a group deal such as "2+1 gratis", by the `bonus_segment_id` of an offer. |
+| `ah_get_bonus_box` | Your personal Bonus Box, and how many offers you can still activate. |
+| `ah_activate_bonus_box_offers` | Activate Bonus Box offers. Limited per week and cannot be undone. Requires `confirm=yes`. |
+| `ah_search_stores` | Stores near a postal code, or near your own address. |
+| `ah_get_last_chance_items` | Vandaag-af / clearance items of a store. |
 
 ### Recipes
 
 | Tool | Description |
 |---|---|
 | `ah_search_recipes` | Search Allerhande recipes by dish or ingredient. |
-| `ah_get_recipe` | Ingredients, steps, times and nutrition of one recipe. |
-
-### Shopping cart (online order)
-
-| Tool | Description |
-|---|---|
-| `ah_get_cart` | View current online cart: items, quantities, total price. |
-| `ah_get_cart_summary` | Cart totals only: item count, price, discount, delivery cost. |
-| `ah_update_cart_item` | Set quantity for a product in the cart (0 removes it). |
-| `ah_remove_from_cart` | Remove a single product from the cart. |
-| `ah_clear_cart` | Remove all items from the cart. Requires `confirm=yes`. |
-
-### Order history & editing
-
-| Tool | Description |
-|---|---|
-| `ah_get_fulfillments` | All open order fulfillments with full delivery slot, address, and status (unfiltered). |
-| `ah_get_delivery_slots` | Available delivery slots and their prices for your own address. Optional `date`. View only. |
-| `ah_get_order_history` | Upcoming delivery orders with status, modifiable flag and the deadline for changes. |
-| `ah_get_past_orders` | Past/delivered orders. |
-| `ah_get_order_details` | Full item list for a specific past or upcoming order. Past orders include delivered quantities and the invoice ID. |
-| `ah_get_frequent_items` | Products you order most often, from open orders and the last 50 past orders. |
-| `ah_reopen_order` | Unlock a submitted order for editing (before closing time). Edits count only after the user confirms the order in the AH app. |
-| `ah_update_order_items` | Add/change/remove items in a reopened order. Reads the order back, because AH can accept a change without applying it. |
-| `ah_revert_order` | Discard edits to a reopened order and restore the previously submitted version. **Does not save changes.** |
+| `ah_get_recipe` | Ingredients, steps, times and nutrition. `servings` scales the ingredients. |
+| `ah_add_recipe_to_shopping_list` | Put everything a recipe needs on the shopping list. `skip` what you have; `dry_run=true` only shows the choice. |
 
 ### Shopping list
 
 | Tool | Description |
 |---|---|
-| `ah_get_shopping_list` | View your shopping list with item names and IDs. |
-| `ah_add_to_shopping_list` | Add products by ID and quantity. |
-| `ah_add_free_text_to_shopping_list` | Add a free-text reminder (no product ID needed). |
-| `ah_remove_from_shopping_list` | Remove items by product ID or free-text name. |
-| `ah_clear_shopping_list` | Remove all items from the list. Requires `confirm=yes`. |
-| `ah_shopping_list_to_order` | Move all unchecked product items from your list to the cart. |
-| `ah_get_favorite_lists` | List all named favourite lists with IDs. |
-| `ah_get_shopping_list_items` | Items inside a specific favourite list. Use `list_id` from `ah_get_favorite_lists`. |
-| `ah_add_to_favorite_list` | Add products to a named favourite list. |
-| `ah_remove_from_favorite_list` | Remove products from a named favourite list. |
-| `ah_favorite_list_to_order` | Add all products of a favourite list to the cart. Replaces the quantity of products already in it. |
-| `ah_clear_favorite_list` | Remove all items from a favourite list. Requires `confirm=yes`. |
+| `ah_get_shopping_list` | Your shopping list (boodschappenlijst). |
+| `ah_add_to_shopping_list` | Add products to what is already on the list. |
+| `ah_add_free_text_to_shopping_list` | Add an item without a product, like "verse bloemen". |
+| `ah_check_shopping_list_items` | Tick items off, or back on with `checked=false`. |
+| `ah_remove_from_shopping_list` | Remove products or free-text items. |
+| `ah_clear_shopping_list` | Remove everything. Requires `confirm=yes`. |
+| `ah_shopping_list_to_order` | Put the unticked products of the list in the cart. |
 
-### Receipts
+### Favourite lists
 
 | Tool | Description |
 |---|---|
-| `ah_get_receipts` | List recent in-store receipts (kassabonnen) with dates and totals. |
-| `ah_get_receipt_details` | Full item breakdown with product IDs, discounts, and payment method for one receipt. |
+| `ah_get_favorite_lists` | Your favourite lists (lijstjes) with their IDs. |
+| `ah_get_favorite_list_items` | The products on one list. |
+| `ah_add_to_favorite_list` | Add products to a list. |
+| `ah_remove_from_favorite_list` | Remove products from a list. |
+| `ah_clear_favorite_list` | Remove everything from a list. Requires `confirm=yes`. |
+| `ah_favorite_list_to_order` | Put the products of a list in the cart. Replaces the quantity of products already in it. |
 
-### Member
+### Cart and orders
 
 | Tool | Description |
 |---|---|
-| `ah_get_member_profile` | Your name, email, and bonus card number. |
+| `ah_get_cart` | The active online order: products, total and discount. |
+| `ah_update_cart_items` | Set the quantity of products; 0 removes one. Checks that AH applied it. |
+| `ah_clear_cart` | Remove everything from the cart. Requires `confirm=yes`. |
+| `ah_get_delivery_slots` | Available delivery slots and prices for your own address. View only. |
+| `ah_get_orders` | Upcoming orders with the deadline for changes, or past ones with `past=true`. |
+| `ah_get_order_details` | The products of one order. Past orders include delivered quantities and the invoice ID. |
+| `ah_reopen_order` | Unlock an order for changes. They count only after you confirm the order in the AH app. |
+| `ah_revert_order` | Discard the changes to a reopened order. **Does not save them.** |
+
+### Receipts, account and server
+
+| Tool | Description |
+|---|---|
+| `ah_get_receipts` | In-store receipts (kassabonnen). |
+| `ah_get_receipt_details` | Products, discounts and payment of one receipt. |
+| `ah_get_member_profile` | Your name, email, and bonus card number (last 4 digits). |
+| `ah_get_server_info` | Versions of the server and its AH library. |
 
 ## Events
 

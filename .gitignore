@@ -13,3 +13,6 @@ ah-mcp.exe~
 
 # Go build artifacts
 /vendor/
+
+# Claude Code worktrees
+/.claude/worktrees/
