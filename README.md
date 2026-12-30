@@ -260,7 +260,7 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | `ah_get_product` | Full detail for one product by ID. Add `include_nutritional_info=true` for calories, fat, protein, etc. |
 | `ah_get_bonus_offers` | Bonus/promotional offers. Optional `week='next'` to preview next week. Optional keyword filter. |
 | `ah_get_spotlight_bonus_products` | Curated featured/spotlight bonus subset. Optional `limit`. |
-| `ah_get_bonus_box` | Personalized weekly Bonus Box offers. Optional `date` (empty, `next`, or `YYYY-MM-DD`). |
+| `ah_get_bonus_box` | Personalized weekly Bonus Box offers. Optional `date` (empty, `next`, or any `YYYY-MM-DD` in the week). |
 | `ah_get_bonus_group_products` | All products in a specific bonus deal group (e.g. "2+1 gratis"). Use `segment_id` from `ah_get_bonus_offers`. |
 | `ah_get_last_chance_items` | Vandaag-af / clearance items from a specific store. |
 | `ah_search_stores` | Find AH stores near a postal code (or your registered address). |
@@ -280,12 +280,12 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | Tool | Description |
 |---|---|
 | `ah_get_fulfillments` | All open order fulfillments with full delivery slot, address, and status (unfiltered). |
-| `ah_get_order_history` | Upcoming delivery orders with status and modifiable flag. |
+| `ah_get_order_history` | Upcoming delivery orders with status, modifiable flag and the deadline for changes. |
 | `ah_get_past_orders` | Past/delivered orders. |
-| `ah_get_order_details` | Full item list for a specific past or upcoming order. |
-| `ah_get_frequent_items` | Products you order most often, ranked by frequency. |
+| `ah_get_order_details` | Full item list for a specific past or upcoming order. Past orders include delivered quantities and the invoice ID. |
+| `ah_get_frequent_items` | Products you order most often, from open orders and the last 50 past orders. |
 | `ah_reopen_order` | Unlock a submitted order for editing (before closing time). Edits count only after the user confirms the order in the AH app. |
-| `ah_update_order_items` | Add/change/remove items in a reopened order. |
+| `ah_update_order_items` | Add/change/remove items in a reopened order. Reads the order back, because AH can accept a change without applying it. |
 | `ah_revert_order` | Discard edits to a reopened order and restore the previously submitted version. **Does not save changes.** |
 
 ### Shopping list
@@ -302,13 +302,15 @@ Tokens are stored automatically at `/home/ah-mcp/.config/ah-mcp/tokens.json` —
 | `ah_get_shopping_list_items` | Items inside a specific favourite list. Use `list_id` from `ah_get_favorite_lists`. |
 | `ah_add_to_favorite_list` | Add products to a named favourite list. |
 | `ah_remove_from_favorite_list` | Remove products from a named favourite list. |
+| `ah_favorite_list_to_order` | Add all products of a favourite list to the cart. Replaces the quantity of products already in it. |
+| `ah_clear_favorite_list` | Remove all items from a favourite list. Requires `confirm=yes`. |
 
 ### Receipts
 
 | Tool | Description |
 |---|---|
 | `ah_get_receipts` | List recent in-store receipts (kassabonnen) with dates and totals. |
-| `ah_get_receipt_details` | Full item breakdown, discounts, and payment method for one receipt. |
+| `ah_get_receipt_details` | Full item breakdown with product IDs, discounts, and payment method for one receipt. |
 
 ### Member
 

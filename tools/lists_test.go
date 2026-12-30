@@ -134,46 +134,46 @@ func TestNextWeekBonusCachesOnlyCompleteResults(t *testing.T) {
 	}
 }
 
-func TestBonusBoxEndpoints(t *testing.T) {
-	const empty = `{"sectionType":"EMPTY","bonusGroupOrProducts":[]}`
-	full := func(name string) string {
-		return `{"sectionType":"` + name + `","bonusGroupOrProducts":[{"product":{"webshopId":1}}]}`
-	}
-	type reply struct {
-		status int
-		body   string
-	}
-	fail := reply{500, `{}`}
-	for _, tc := range []struct {
-		name    string
-		v1, v2  reply
-		want    string
-		wantErr bool
-	}{
-		{"v1 content", reply{200, full("V1")}, reply{200, full("V2")}, `"V1"`, false},
-		{"v1 empty", reply{200, empty}, reply{200, full("V2")}, `"V2"`, false},
-		{"v1 fails", fail, reply{200, full("V2")}, `"V2"`, false},
-		{"both empty", reply{200, empty}, reply{200, empty}, `"EMPTY"`, false},
-		{"only v1 succeeds", reply{200, empty}, fail, `"EMPTY"`, false},
-		{"only v2 succeeds", fail, reply{200, empty}, `"EMPTY"`, false},
-		{"both fail", fail, reply{502, `{}`}, "502", true},
+func TestPickBonusPeriod(t *testing.T) {
+	// The second period starts on a Tuesday, after a holiday.
+	periods := []appie.BonusPeriod{{StartDate: "2026-05-18", EndDate: "2026-05-25"}, {StartDate: "2026-05-26", EndDate: "2026-05-31"}}
+	for _, tc := range []struct{ arg, today, want string }{
+		{"", "2026-05-25", "2026-05-18"},
+		{"next", "2026-05-25", "2026-05-26"},
+		{" NEXT ", "2026-05-18", "2026-05-26"},
+		{"2026-05-31", "2026-05-20", "2026-05-26"},
+		{"next", "2026-05-26", ""},
+		{"2026-06-01", "2026-05-20", ""},
+		{"soon", "2026-05-20", ""},
 	} {
-		s, reqs := fakeAHLists(t, func(r recordedRequest) (int, string) {
-			if strings.HasPrefix(r.Path, "/mobile-services/bonuspage/v1/personal?bonusStartDate=2027-01-04") {
-				return tc.v1.status, tc.v1.body
-			}
-			if strings.HasPrefix(r.Path, "/mobile-services/bonuspage/v2/section/personal?") {
-				return tc.v2.status, tc.v2.body
-			}
-			return 404, `{}`
-		})
-		text, isErr := callTool(t, s, "ah_get_bonus_box", map[string]any{"date": "2027-01-04"})
-		if isErr != tc.wantErr || !strings.Contains(text, tc.want) {
-			t.Errorf("%s: isErr=%v text=%s", tc.name, isErr, text)
+		got, err := pickBonusPeriod(periods, tc.arg, tc.today)
+		if got.StartDate != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("%q on %s: got %v, %v", tc.arg, tc.today, got, err)
 		}
-		if tc.name == "v1 content" && len(*reqs) != 1 {
-			t.Errorf("%s: got %d requests, want 1", tc.name, len(*reqs))
+	}
+}
+
+func TestBonusBoxAsksForThePeriod(t *testing.T) {
+	s, reqs := fakeAHLists(t, func(r recordedRequest) (int, string) {
+		if strings.Contains(r.Path, "/metadata") {
+			return 200, `{"periods":[{"bonusStartDate":"2020-01-01","bonusEndDate":"2098-12-31"},{"bonusStartDate":"2099-01-01","bonusEndDate":"2099-01-07"}]}`
 		}
+		return 200, `{"data":{"bonusPersonalPromotionBundles":[{"maximumActivations":5}],"bonusPromotions":[{"title":"Kaas","activationStatus":"ACTIVATABLE"}]}}`
+	})
+	text, isErr := callTool(t, s, "ah_get_bonus_box", map[string]any{"date": "next"})
+	var got struct {
+		PeriodStart string           `json:"period_start"`
+		Max         int              `json:"maximum_activations"`
+		Offers      []map[string]any `json:"offers"`
+	}
+	if err := json.Unmarshal([]byte(text), &got); err != nil || isErr {
+		t.Fatalf("%v: %s", err, text)
+	}
+	if got.PeriodStart != "2099-01-01" || got.Max != 5 || len(got.Offers) != 1 || got.Offers[0]["title"] != "Kaas" {
+		t.Errorf("got %+v", got)
+	}
+	if last := (*reqs)[len(*reqs)-1].Body; !strings.Contains(last, `"periodStart":"2099-01-01"`) || !strings.Contains(last, `"periodEnd":"2099-01-07"`) {
+		t.Errorf("asked for another period: %s", last)
 	}
 }
 

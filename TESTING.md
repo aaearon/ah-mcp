@@ -420,11 +420,11 @@ Expect: Non-empty array of bonus products with bonus_price and discount_percenta
 ```
 Prompt: "Show my personal Bonus Box for this week"
 Tool:   ah_get_bonus_box (no date)
-Expect: sectionType, sectionDescription, bonusGroupOrProducts array.
+Expect: period_start, period_end, maximum_activations and an offers array.
 
 Prompt: "Show my Bonus Box for next week"
 Tool:   ah_get_bonus_box date="next"
-Expect: Different bonusStartDate/bonusEndDate than current week.
+Expect: The next period, or an error if AH has not published it yet.
 
 Prompt: "Show my Bonus Box for 2026-05-05"
 Tool:   ah_get_bonus_box date="2026-05-05"
@@ -478,6 +478,7 @@ Expect:  events: [], a cursor and nextPollMs. Polling again with that cursor ret
 | Products | ah_search_products, ah_search_products_filtered, ah_get_product, ah_get_bonus_offers, ah_get_spotlight_bonus_products, ah_get_bonus_box, ah_get_bonus_group_products | ✅ |
 | Stores | ah_search_stores, ah_get_last_chance_items | ✅ |
 | Shopping list | ah_get_shopping_list, ah_add_to_shopping_list, ah_add_free_text_to_shopping_list, ah_remove_from_shopping_list, ah_clear_shopping_list, ah_shopping_list_to_order, ah_get_favorite_lists, ah_get_shopping_list_items, ah_add_to_favorite_list, ah_remove_from_favorite_list | ✅ |
+| Shopping list | ah_favorite_list_to_order, ah_clear_favorite_list | not yet tested with a real account |
 | Cart | ah_get_cart, ah_get_cart_summary, ah_update_cart_item, ah_remove_from_cart, ah_clear_cart | ✅ |
 | Order history | ah_get_fulfillments, ah_get_order_history, ah_get_past_orders, ah_get_order_details, ah_get_frequent_items | ✅ |
 | Order editing | ah_reopen_order, ah_update_order_items, ah_revert_order | ⚠️ unconfirmed |

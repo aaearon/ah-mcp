@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1199,46 +1200,81 @@ func registerGetSpotlightBonusProducts(s *server.MCPServer, deps Deps) {
 
 // --- ah_get_bonus_box ---
 
-// bonusBoxItem mirrors appie-go's unexported bonusSectionResponse entry
-// (see appie-go/bonus.go:34-37): each entry is either a `product` (individual
-// item) or a `bonusGroup` (deal containing multiple products). The variant
-// payloads are kept as raw JSON so all fields — including images, nested
-// products, and any new fields AH adds — pass through to the caller.
-type bonusBoxItem struct {
-	Product    json.RawMessage `json:"product,omitempty"`
-	BonusGroup json.RawMessage `json:"bonusGroup,omitempty"`
+// bonusBox is the member's personal offers for one bonus period.
+type bonusBox struct {
+	PeriodStart        string          `json:"period_start"`
+	PeriodEnd          string          `json:"period_end"`
+	MaximumActivations int             `json:"maximum_activations"`
+	Offers             json.RawMessage `json:"offers"`
 }
 
-type bonusBoxResponse struct {
-	SectionType          string         `json:"sectionType"`
-	SectionDescription   string         `json:"sectionDescription"`
-	BonusGroupOrProducts []bonusBoxItem `json:"bonusGroupOrProducts"`
+const bonusBoxQuery = `query FetchBonusBoxOffers($periodStart: String, $periodEnd: String) {
+  bonusPersonalPromotionBundles(validOn: $periodStart) { maximumActivations }
+  bonusPromotions(
+    filterSet: APP_BONUS_BOX
+    input: {
+      periodStart: $periodStart
+      periodEnd: $periodEnd
+      filterUnavailableProducts: false
+      forcePromotionVisibility: true
+      states: [ACTIVATABLE, ACTIVATED]
+    }
+  ) {
+    id
+    title
+    activationStatus
+    category
+    periodStart
+    periodEnd
+    rawPromotionLabels { mechanism price defaultDescription }
+    price { now { amount } was { amount } }
+  }
+}`
+
+// getBonusBox fetches the Bonus Box through GraphQL, like the AH app. The REST
+// endpoint for personal offers ignores the requested date.
+func getBonusBox(ctx context.Context, c *appie.Client, period appie.BonusPeriod) (bonusBox, error) {
+	var resp struct {
+		Bundles []struct {
+			MaximumActivations int `json:"maximumActivations"`
+		} `json:"bonusPersonalPromotionBundles"`
+		Offers json.RawMessage `json:"bonusPromotions"`
+	}
+	vars := map[string]any{"periodStart": period.StartDate, "periodEnd": period.EndDate}
+	if err := c.DoGraphQL(ctx, bonusBoxQuery, vars, &resp); err != nil {
+		return bonusBox{}, err
+	}
+	box := bonusBox{PeriodStart: period.StartDate, PeriodEnd: period.EndDate, Offers: resp.Offers}
+	if len(resp.Bundles) > 0 {
+		box.MaximumActivations = resp.Bundles[0].MaximumActivations
+	}
+	return box, nil
 }
 
-// resolveBonusBoxDate maps the user's date arg to a YYYY-MM-DD value in Europe/Amsterdam.
-// Empty → Monday of the current week. "next" → Monday of next week.
-// Otherwise → the trimmed value is parsed verbatim as YYYY-MM-DD (no Monday enforcement).
-func resolveBonusBoxDate(arg string) (string, error) {
-	loc, err := time.LoadLocation("Europe/Amsterdam")
-	if err != nil {
-		loc = time.UTC
+// pickBonusPeriod returns the period that arg means: empty for the current one,
+// "next" for the one after it, or a YYYY-MM-DD date in it. Periods shift around
+// holidays, so they do not always start on Monday.
+func pickBonusPeriod(periods []appie.BonusPeriod, arg, today string) (appie.BonusPeriod, error) {
+	arg = strings.ToLower(strings.TrimSpace(arg))
+	date := cmp.Or(arg, today)
+	if arg == "next" {
+		date = today
+	} else if _, err := time.Parse(time.DateOnly, date); err != nil {
+		return appie.BonusPeriod{}, fmt.Errorf("invalid date %q (expected YYYY-MM-DD, 'next', or empty)", arg)
 	}
-	mondayOf := func(t time.Time) time.Time {
-		offset := (int(t.Weekday()) + 6) % 7
-		return time.Date(t.Year(), t.Month(), t.Day()-offset, 0, 0, 0, 0, t.Location())
-	}
-	s := strings.TrimSpace(arg)
-	switch strings.ToLower(s) {
-	case "":
-		return mondayOf(time.Now().In(loc)).Format("2006-01-02"), nil
-	case "next":
-		return mondayOf(time.Now().In(loc)).AddDate(0, 0, 7).Format("2006-01-02"), nil
-	default:
-		if _, err := time.Parse("2006-01-02", s); err != nil {
-			return "", fmt.Errorf("invalid date %q (expected YYYY-MM-DD, 'next', or empty): %w", arg, err)
+	var next appie.BonusPeriod
+	for _, p := range periods {
+		if arg != "next" && p.StartDate <= date && date <= p.EndDate {
+			return p, nil
 		}
-		return s, nil
+		if arg == "next" && p.StartDate > date && (next.StartDate == "" || p.StartDate < next.StartDate) {
+			next = p
+		}
 	}
+	if next.StartDate != "" {
+		return next, nil
+	}
+	return next, fmt.Errorf("AH has not published a bonus period for %q", cmp.Or(arg, date))
 }
 
 func registerGetBonusBox(s *server.MCPServer, deps Deps) {
@@ -1246,9 +1282,10 @@ func registerGetBonusBox(s *server.MCPServer, deps Deps) {
 		mcp.WithTitleAnnotation("Albert Heijn: Personal Bonus Box"),
 		mcp.WithDescription(
 			"Get personalized weekly Bonus Box offers for the authenticated member. "+
-				"Optional date: empty (default) = this week's Monday (Europe/Amsterdam), "+
-				"'next' = next week's Monday, or a literal 'YYYY-MM-DD'. "+
-				"Returns sectionType, sectionDescription, and a list of bonus groups with offer details.",
+				"Optional date: empty (default) = the current bonus week, 'next' = the next one "+
+				"(once AH has published it), or any 'YYYY-MM-DD' in the week. "+
+				"Returns period_start, period_end, maximum_activations, and offers with activationStatus, deal and price. "+
+				"Offers are activated in the AH app.",
 		),
 		mcp.WithString("date",
 			mcp.Description("Optional. Empty for current week, 'next' for next week, or YYYY-MM-DD."),
@@ -1266,7 +1303,15 @@ func registerGetBonusBox(s *server.MCPServer, deps Deps) {
 			return errResult(fmt.Sprintf("Client error: %v", err)), nil
 		}
 
-		resolvedDate, err := resolveBonusBoxDate(req.GetString("date", ""))
+		periods, err := c.GetBonusPeriods(ctx)
+		if err != nil {
+			return errResult(fmt.Sprintf("Failed to get personal bonus box: %v", err)), nil
+		}
+		loc, err := time.LoadLocation("Europe/Amsterdam")
+		if err != nil {
+			loc = time.UTC
+		}
+		period, err := pickBonusPeriod(periods, req.GetString("date", ""), time.Now().In(loc).Format(time.DateOnly))
 		if err != nil {
 			return errResult(err.Error()), nil
 		}
@@ -1274,34 +1319,12 @@ func registerGetBonusBox(s *server.MCPServer, deps Deps) {
 		// Intentionally not cached: GlobalCache is process-wide and not scoped to
 		// the active member, so caching personalized Bonus Box data could leak
 		// one member's offers to another after a logout/login or token swap.
-		resp, err := getBonusBox(ctx, c, resolvedDate)
+		box, err := getBonusBox(ctx, c, period)
 		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get personal bonus box: %v", err)), nil
 		}
-		return jsonResult(resp)
+		return jsonResult(box)
 	})
-}
-
-// getBonusBox asks the v1 endpoint first and the v2 one when v1 fails or is
-// empty, since it is not known which of the two AH fills for a member.
-func getBonusBox(ctx context.Context, c *appie.Client, date string) (bonusBoxResponse, error) {
-	var v1 bonusBoxResponse
-	v1Err := c.DoRequest(ctx, "GET", "/mobile-services/bonuspage/v1/personal?bonusStartDate="+url.QueryEscape(date), nil, &v1)
-	if v1Err == nil && len(v1.BonusGroupOrProducts) > 0 {
-		return v1, nil
-	}
-
-	var v2 bonusBoxResponse
-	path := "/mobile-services/bonuspage/v2/section/personal?application=AHWEBSHOP&date=" + url.QueryEscape(date)
-	v2Err := c.DoRequest(ctx, "GET", path, nil, &v2)
-	switch {
-	case v2Err == nil && (v1Err != nil || len(v2.BonusGroupOrProducts) > 0):
-		return v2, nil
-	case v1Err == nil:
-		return v1, nil
-	default:
-		return bonusBoxResponse{}, v2Err
-	}
 }
 
 // --- ah_search_products_filtered ---
