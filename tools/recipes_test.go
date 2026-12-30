@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -14,16 +13,16 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
-type gqlRequest struct {
+type recipeRequest struct {
 	Query     string         `json:"query"`
 	Variables map[string]any `json:"variables"`
 }
 
-func fakeRecipes(t *testing.T, resp string) (*server.MCPServer, *[]gqlRequest) {
+func fakeRecipes(t *testing.T, resp string) (*server.MCPServer, *[]recipeRequest) {
 	t.Helper()
-	var reqs []gqlRequest
+	var reqs []recipeRequest
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req gqlRequest
+		var req recipeRequest
 		body, _ := io.ReadAll(r.Body)
 		if err := json.Unmarshal(body, &req); err != nil {
 			t.Error(err)
@@ -41,20 +40,6 @@ func fakeRecipes(t *testing.T, resp string) (*server.MCPServer, *[]gqlRequest) {
 		RefreshIfNeeded: func(context.Context) error { return nil },
 	})
 	return s, &reqs
-}
-
-func assertJSON(t *testing.T, got, want string) {
-	t.Helper()
-	var g, w any
-	if err := json.Unmarshal([]byte(got), &g); err != nil {
-		t.Fatalf("%v: %s", err, got)
-	}
-	if err := json.Unmarshal([]byte(want), &w); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(g, w) {
-		t.Errorf("got %s\nwant %s", got, want)
-	}
 }
 
 func TestSearchRecipes(t *testing.T) {

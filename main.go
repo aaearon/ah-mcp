@@ -120,6 +120,8 @@ func main() {
 	tools.RegisterOrderTools(s, deps)
 	tools.RegisterBasketTools(s, deps)
 	tools.RegisterMemberTools(s, deps)
+	tools.RegisterDeliveryTools(s, deps)
+	tools.RegisterPurchaseTools(s, deps)
 	tools.RegisterRecipeTools(s, deps)
 	tools.RegisterInfoTool(s, deps)
 
