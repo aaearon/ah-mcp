@@ -3,9 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -271,13 +271,14 @@ func (p *nextWeekBonusProduct) toAppieProduct() appie.Product {
 // getNextWeekBonusProducts fetches bonus offers for the upcoming bonus period
 // by calling the metadata endpoint to discover next week's NATIONAL categories
 // and then aggregating each section with date={periodStart}. Returns the
-// products and the resolved period start date.
-func getNextWeekBonusProducts(ctx context.Context, c *appie.Client) ([]appie.Product, string, error) {
+// products and the resolved period start date. A failing category is skipped and
+// reported through partial; it is an error only when every category fails.
+func getNextWeekBonusProducts(ctx context.Context, c *appie.Client) (products []appie.Product, periodStart string, partial bool, err error) {
 	var meta nextWeekMetadata
 	if err := withRetry(ctx, "ah_get_bonus_offers", func() error {
 		return c.DoRequest(ctx, "GET", "/mobile-services/bonuspage/v3/metadata", nil, &meta)
 	}); err != nil {
-		return nil, "", fmt.Errorf("get bonus metadata: %w", err)
+		return nil, "", false, fmt.Errorf("get bonus metadata: %w", err)
 	}
 	// AH publishes bonus periods in Europe/Amsterdam — comparing against the
 	// host's local timezone can shift the day boundary on UTC servers and
@@ -295,13 +296,14 @@ func getNextWeekBonusProducts(ctx context.Context, c *appie.Client) ([]appie.Pro
 		}
 	}
 	if periodIdx == -1 {
-		return nil, "", fmt.Errorf("no upcoming bonus period available (today=%s)", today)
+		return nil, "", false, fmt.Errorf("no upcoming bonus period available (today=%s)", today)
 	}
 	period := meta.Periods[periodIdx]
 
 	seenCat := make(map[string]bool)
 	seen := make(map[string]bool)
-	var products []appie.Product
+	var errs []error
+	succeeded := 0
 	for _, tab := range period.Tabs {
 		for _, m := range tab.URLMetadataList {
 			if m.BonusType != "NATIONAL" || seenCat[m.Description] {
@@ -318,8 +320,11 @@ func getNextWeekBonusProducts(ctx context.Context, c *appie.Client) ([]appie.Pro
 			if err := withRetry(ctx, "ah_get_bonus_offers", func() error {
 				return c.DoRequest(ctx, "GET", path, nil, &sec)
 			}); err != nil {
-				return nil, "", fmt.Errorf("get section %q: %w", m.Description, err)
+				LogWarn("ah_get_bonus_offers", "skipping category %q: %v", m.Description, err)
+				errs = append(errs, fmt.Errorf("get section %q: %w", m.Description, err))
+				continue
 			}
+			succeeded++
 			for _, item := range sec.BonusGroupOrProducts {
 				if item.Product != nil {
 					p := item.Product.toAppieProduct()
@@ -363,7 +368,10 @@ func getNextWeekBonusProducts(ctx context.Context, c *appie.Client) ([]appie.Pro
 			}
 		}
 	}
-	return products, period.BonusStartDate, nil
+	if succeeded == 0 && len(errs) > 0 {
+		return nil, "", false, errors.Join(errs...)
+	}
+	return products, period.BonusStartDate, len(errs) > 0, nil
 }
 
 func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
@@ -424,25 +432,30 @@ func registerGetBonusOffers(s *server.MCPServer, deps Deps) {
 			}
 			if products == nil {
 				var periodStart string
-				products, periodStart, err = getNextWeekBonusProducts(ctx, c)
+				var partial bool
+				products, periodStart, partial, err = getNextWeekBonusProducts(ctx, c)
 				if err != nil {
 					return errResult(fmt.Sprintf("Failed to get next week's bonus offers: %v", err)), nil
 				}
 				LogInfo("ah_get_bonus_offers", "fetched next-week bonus period_start=%s products=%d", periodStart, len(products))
-				if data, mErr := json.Marshal(products); mErr == nil {
+				if data, mErr := json.Marshal(products); mErr == nil && !partial {
 					GlobalCache.Set(cacheKey, data, CacheTTLBonusNext)
 				}
 			}
 		} else {
-			// GetBonusProducts fetches all categories and fails if any one errors.
-			// Fall back to spotlight (featured deals) on error so the tool always
-			// returns something useful.
+			// GetBonusProducts returns the categories that worked together with an
+			// error naming the failed ones. Fall back to spotlight (featured deals)
+			// only when there is nothing, so the tool still returns something useful.
 			products, err = c.GetBonusProducts(ctx)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] GetBonusProducts failed (%v), falling back to spotlight\n", err)
-				products, err = c.GetSpotlightBonusProducts(ctx)
-				if err != nil {
-					return errResult(fmt.Sprintf("Failed to get bonus products: %v", err)), nil
+				if len(products) > 0 {
+					LogWarn("ah_get_bonus_offers", "some bonus categories failed: %v", err)
+				} else {
+					LogWarn("ah_get_bonus_offers", "GetBonusProducts failed, falling back to spotlight: %v", err)
+					products, err = c.GetSpotlightBonusProducts(ctx)
+					if err != nil {
+						return errResult(fmt.Sprintf("Failed to get bonus products: %v", err)), nil
+					}
 				}
 			}
 		}
@@ -1261,16 +1274,34 @@ func registerGetBonusBox(s *server.MCPServer, deps Deps) {
 		// Intentionally not cached: GlobalCache is process-wide and not scoped to
 		// the active member, so caching personalized Bonus Box data could leak
 		// one member's offers to another after a logout/login or token swap.
-		path := fmt.Sprintf(
-			"/mobile-services/bonuspage/v2/section/personal?application=AHWEBSHOP&date=%s",
-			url.QueryEscape(resolvedDate),
-		)
-		var resp bonusBoxResponse
-		if err := c.DoRequest(ctx, "GET", path, nil, &resp); err != nil {
+		resp, err := getBonusBox(ctx, c, resolvedDate)
+		if err != nil {
 			return errResult(fmt.Sprintf("Failed to get personal bonus box: %v", err)), nil
 		}
 		return jsonResult(resp)
 	})
+}
+
+// getBonusBox asks the v1 endpoint first and the v2 one when v1 fails or is
+// empty, since it is not known which of the two AH fills for a member.
+func getBonusBox(ctx context.Context, c *appie.Client, date string) (bonusBoxResponse, error) {
+	var v1 bonusBoxResponse
+	v1Err := c.DoRequest(ctx, "GET", "/mobile-services/bonuspage/v1/personal?bonusStartDate="+url.QueryEscape(date), nil, &v1)
+	if v1Err == nil && len(v1.BonusGroupOrProducts) > 0 {
+		return v1, nil
+	}
+
+	var v2 bonusBoxResponse
+	path := "/mobile-services/bonuspage/v2/section/personal?application=AHWEBSHOP&date=" + url.QueryEscape(date)
+	v2Err := c.DoRequest(ctx, "GET", path, nil, &v2)
+	switch {
+	case v2Err == nil && (v1Err != nil || len(v2.BonusGroupOrProducts) > 0):
+		return v2, nil
+	case v1Err == nil:
+		return v1, nil
+	default:
+		return bonusBoxResponse{}, v2Err
+	}
 }
 
 // --- ah_search_products_filtered ---

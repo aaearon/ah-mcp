@@ -24,6 +24,8 @@ func RegisterBasketTools(s *server.MCPServer, deps Deps) {
 	registerGetShoppingListItems(s, deps)
 	registerAddToFavoriteList(s, deps)
 	registerRemoveFromFavoriteList(s, deps)
+	registerFavoriteListToOrder(s, deps)
+	registerClearFavoriteList(s, deps)
 }
 
 // mainListItem is an item of the main shopping list (v2 API).
@@ -696,7 +698,7 @@ func registerGetShoppingListItems(s *server.MCPServer, deps Deps) {
 		mcp.WithDescription(
 			"Get the items inside a specific Albert Heijn favorite/saved list. "+
 				"Get list_id from ah_get_favorite_lists. "+
-				"Returns id, product_id, and quantity for each item.",
+				"Returns id, product_id, name, and quantity for each item.",
 		),
 		mcp.WithString("list_id",
 			mcp.Required(),
@@ -728,12 +730,116 @@ func registerGetShoppingListItems(s *server.MCPServer, deps Deps) {
 		type entry struct {
 			ID        string `json:"id"`
 			ProductID int    `json:"product_id,omitempty"`
+			Name      string `json:"name,omitempty"`
 			Quantity  int    `json:"quantity"`
+		}
+		var pids []int
+		for _, it := range items {
+			if it.Name == "" && it.ProductID > 0 {
+				pids = append(pids, it.ProductID)
+			}
+		}
+		titles := map[int]string{}
+		products, pErr := c.GetProductsByIDs(ctx, pids)
+		if pErr != nil {
+			LogWarn("ah_get_shopping_list_items", "product names unavailable: %v", pErr)
+		}
+		for _, p := range products {
+			titles[p.ID] = p.Title
 		}
 		results := make([]entry, 0, len(items))
 		for _, it := range items {
-			results = append(results, entry{ID: it.ID, ProductID: it.ProductID, Quantity: it.Quantity})
+			results = append(results, entry{ID: it.ID, ProductID: it.ProductID, Name: cmp.Or(it.Name, titles[it.ProductID]), Quantity: it.Quantity})
 		}
 		return jsonResult(results)
+	})
+}
+
+// --- ah_favorite_list_to_order ---
+
+func registerFavoriteListToOrder(s *server.MCPServer, deps Deps) {
+	tool := mcp.NewTool("ah_favorite_list_to_order",
+		mcp.WithTitleAnnotation("Albert Heijn: Favourite List to Cart"),
+		mcp.WithDescription(
+			"Add all products of an Albert Heijn favorite list to the online order (cart). "+
+				"For products already in the cart, the list quantity replaces the cart quantity. "+
+				"Get list_id from ah_get_favorite_lists. Use ah_get_cart to review the result.",
+		),
+		mcp.WithString("list_id",
+			mcp.Required(),
+			mcp.Description("Favorite list ID from ah_get_favorite_lists"),
+		),
+	)
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if !deps.IsAuthenticated() {
+			return notAuthResult(), nil
+		}
+		if err := refreshTokens(ctx, deps); err != nil {
+			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
+		}
+		c, err := deps.GetClient()
+		if err != nil {
+			return errResult(fmt.Sprintf("Client error: %v", err)), nil
+		}
+
+		listID := strings.TrimSpace(req.GetString("list_id", ""))
+		if listID == "" {
+			return errResult("list_id is required"), nil
+		}
+
+		// GetOrder must be called first to cache the active order ID for the header.
+		if _, err := c.GetOrder(ctx); err != nil {
+			return errResult(fmt.Sprintf("Failed to get active order: %v", err)), nil
+		}
+		if err := c.FavoriteListToOrder(ctx, listID); err != nil {
+			return errResult(fmt.Sprintf("Failed to move favorite list to order: %v", err)), nil
+		}
+		return mcp.NewToolResultText(fmt.Sprintf("Products from favorite list %s added to your online order. Use ah_get_cart to review.", listID)), nil
+	})
+}
+
+// --- ah_clear_favorite_list ---
+
+func registerClearFavoriteList(s *server.MCPServer, deps Deps) {
+	tool := mcp.NewTool("ah_clear_favorite_list",
+		mcp.WithTitleAnnotation("Albert Heijn: Clear Favourite List"),
+		mcp.WithDescription(
+			"Remove ALL items from an Albert Heijn favorite list. "+
+				"Get list_id from ah_get_favorite_lists. "+
+				"Irreversible — requires confirm=\"yes\".",
+		),
+		mcp.WithString("list_id",
+			mcp.Required(),
+			mcp.Description("Favorite list ID from ah_get_favorite_lists"),
+		),
+		mcp.WithString("confirm",
+			mcp.Required(),
+			mcp.Description("Must be \"yes\" to confirm clearing the list"),
+		),
+	)
+	s.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if !deps.IsAuthenticated() {
+			return notAuthResult(), nil
+		}
+		if req.GetString("confirm", "") != "yes" {
+			return errResult("confirm must be \"yes\" to clear the favorite list"), nil
+		}
+		if err := refreshTokens(ctx, deps); err != nil {
+			return errResult(fmt.Sprintf("Token refresh failed: %v", err)), nil
+		}
+		c, err := deps.GetClient()
+		if err != nil {
+			return errResult(fmt.Sprintf("Client error: %v", err)), nil
+		}
+
+		listID := strings.TrimSpace(req.GetString("list_id", ""))
+		if listID == "" {
+			return errResult("list_id is required"), nil
+		}
+
+		if err := c.ClearFavoriteList(ctx, listID); err != nil {
+			return errResult(fmt.Sprintf("Failed to clear favorite list: %v", err)), nil
+		}
+		return mcp.NewToolResultText(fmt.Sprintf("Favorite list %s cleared.", listID)), nil
 	})
 }
