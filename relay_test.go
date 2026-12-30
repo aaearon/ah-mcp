@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,11 +18,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/aaearon/ah-mcp/events"
 	"github.com/aaearon/ah-mcp/oauth"
 )
 
@@ -203,6 +208,64 @@ func TestRefresh(t *testing.T) {
 	if !IsAuthenticated(tokens) {
 		t.Error("a new login does not count")
 	}
+	if err := SaveTokens(tokens, &tokenFile{AccessToken: "a", RefreshToken: "new", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := subscriberAccount(ctx, tokens); got != unknownAccount || currentAccount(ctx, tokens) != "" {
+		t.Errorf("a login without a member ID has account %q", got)
+	}
+}
+
+// startConnectable starts a server like that of main, with mcpHandler behind OAuth.
+func startConnectable(t *testing.T, tokens string, mcpHandler http.Handler) (string, *loginRelay) {
+	var handler http.Handler
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
+	t.Cleanup(ts.Close)
+	relay := newLoginRelay(ts.URL, 0, acceptLogin(tokens)) // on the address of the MCP server
+	auth, err := oauth.New(oauth.Config{
+		BaseURL: ts.URL, MCPPath: "/mcp", StatePath: filepath.Join(t.TempDir(), "oauth.json"), StaticToken: "static", Logf: t.Logf,
+		SignIn:  func(complete func() string) (string, error) { u, _, err := relay.begin(complete); return u, err },
+		Account: func(ctx context.Context) string { return currentAccount(ctx, tokens) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler = auth.Handler(mcpHandler, relay)
+	return ts.URL, relay
+}
+
+// approve agrees on the consent page, which leads to the AH login.
+func (b browser) approve(baseURL, authorizeURL string) {
+	b.t.Helper()
+	_, page := b.get(authorizeURL)
+	form := url.Values{}
+	for _, m := range regexp.MustCompile(`name="([^"]+)" value="([^"]*)"`).FindAllStringSubmatch(page, -1) {
+		form.Set(m[1], strings.NewReplacer("&#43;", "+", "&amp;", "&").Replace(m[2]))
+	}
+	resp, err := b.PostForm(baseURL+"/authorize", form)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Request.URL.Path != "/secure/oauth/authorize" {
+		b.t.Fatalf("consent leads to %d %s", resp.StatusCode, resp.Request.URL)
+	}
+}
+
+// login finishes the AH login, and returns the link back to the client.
+func (b browser) login(relay *loginRelay) *url.URL {
+	b.t.Helper()
+	b.get(relay.host + "/login/ingelogd")
+	_, page := b.get(relay.host + "/login/ingelogd")
+	m := regexp.MustCompile(`href="([^"]+)"`).FindStringSubmatch(page)
+	if m == nil {
+		b.t.Fatalf("no way back to the client in %q", page)
+	}
+	callback, err := url.Parse(strings.ReplaceAll(m[1], "&amp;", "&"))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return callback
 }
 
 // TestConnect connects like claude.ai does, with the OAuth client of mcp-go: from a
@@ -214,23 +277,11 @@ func TestConnect(t *testing.T) {
 	mcpServer.AddTool(mcp.NewTool("hello"), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return mcp.NewToolResultText("hi"), nil
 	})
-	var handler http.Handler
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
-	defer ts.Close()
-	relay := newLoginRelay(ts.URL, 0, acceptLogin(tokens)) // on the address of the MCP server
-	auth, err := oauth.New(oauth.Config{
-		BaseURL: ts.URL, MCPPath: "/mcp", StatePath: filepath.Join(t.TempDir(), "oauth.json"), Logf: t.Logf,
-		SignIn:  func(complete func() string) (string, error) { u, _, err := relay.begin(complete); return u, err },
-		Account: func(ctx context.Context) string { return currentAccount(ctx, tokens) },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler = auth.Handler(server.NewStreamableHTTPServer(mcpServer, server.WithEndpointPath("/mcp")), relay)
+	baseURL, relay := startConnectable(t, tokens, server.NewStreamableHTTPServer(mcpServer, server.WithEndpointPath("/mcp")))
 
 	ctx := context.Background()
 	store := client.NewMemoryTokenStore()
-	c, err := client.NewOAuthStreamableHttpClient(ts.URL+"/mcp", client.OAuthConfig{
+	c, err := client.NewOAuthStreamableHttpClient(baseURL+"/mcp", client.OAuthConfig{
 		RedirectURI: "http://localhost:3118/callback", PKCEEnabled: true, TokenStore: store,
 	})
 	if err != nil {
@@ -259,37 +310,19 @@ func TestConnect(t *testing.T) {
 	}
 
 	b := newBrowser(t)
-	_, page := b.get(authorizeURL)
-	form := url.Values{}
-	for _, m := range regexp.MustCompile(`name="([^"]+)" value="([^"]*)"`).FindAllStringSubmatch(page, -1) {
-		form.Set(m[1], strings.NewReplacer("&#43;", "+", "&amp;", "&").Replace(m[2]))
-	}
-	resp, err := b.PostForm(ts.URL+"/authorize", form)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 200 || resp.Request.URL.Path != "/secure/oauth/authorize" {
-		t.Fatalf("consent leads to %d %s", resp.StatusCode, resp.Request.URL)
-	}
-	if _, page := b.get(ts.URL + "/r1NL1DA-S/any/path"); page != "AH page" {
+	b.approve(baseURL, authorizeURL)
+	if _, page := b.get(baseURL + "/r1NL1DA-S/any/path"); page != "AH page" {
 		t.Errorf("the login page cannot load its files: %q", page)
 	}
-	if status, _ := b.get(ts.URL + "/mcp"); status != 401 {
+	if status, _ := b.get(baseURL + "/mcp"); status != 401 {
 		t.Errorf("during a login, /mcp answers %d", status)
 	}
-	if status, _ := newBrowser(t).get(ts.URL + "/login"); status != 404 {
+	if status, _ := newBrowser(t).get(baseURL + "/login"); status != 404 {
 		t.Errorf("a stranger gets %d from the login page", status)
 	}
-	b.get(relay.host + "/login/ingelogd")
-	_, page = b.get(relay.host + "/login/ingelogd")
-	m := regexp.MustCompile(`href="([^"]+)"`).FindStringSubmatch(page)
-	if m == nil {
-		t.Fatalf("no way back to the client in %q", page)
-	}
-	callback, err := url.Parse(strings.ReplaceAll(m[1], "&amp;", "&"))
-	if err != nil || callback.Host != "localhost:3118" {
-		t.Fatalf("got %v, %v", callback, err)
+	callback := b.login(relay)
+	if callback.Host != "localhost:3118" {
+		t.Fatalf("got %v", callback)
 	}
 	if err := oauthClient.ProcessAuthorizationCallback(ctx, callback.Query(), verifier); err != nil {
 		t.Fatal(err)
@@ -310,5 +343,88 @@ func TestConnect(t *testing.T) {
 	}
 	if _, err := c.CallTool(ctx, call); err == nil {
 		t.Error("the tool still answers without an AH login")
+	}
+}
+
+// TestChatGPTDialect connects a client with ChatGPT's redirect URI, and one with the
+// static token, to the same MCP server.
+func TestChatGPTDialect(t *testing.T) {
+	_, tokens := startFakeLogin(t)
+	eventServer := events.NewServer(events.Config{
+		Types: []events.Type{{Name: "test.event"}}, Webhooks: true, Dialect: eventsDialect, Logf: t.Logf,
+		Account: func(ctx context.Context) string { return subscriberAccount(ctx, tokens) },
+	})
+	mcpServer := server.NewStreamableHTTPServer(server.NewMCPServer("test", "1"), server.WithEndpointPath("/mcp"))
+	baseURL, relay := startConnectable(t, tokens, eventServer.HTTP("/mcp", mcpServer))
+
+	decode := func(resp *http.Response, err error, v any) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const redirectURI = "https://chatgpt.com/connector/oauth/abc"
+	var client struct {
+		ID string `json:"client_id"`
+	}
+	resp, err := http.Post(baseURL+"/register", "application/json", strings.NewReader(`{"redirect_uris":["`+redirectURI+`"]}`))
+	decode(resp, err, &client)
+	verifier := strings.Repeat("v", 43)
+	challenge := sha256.Sum256([]byte(verifier))
+	b := newBrowser(t)
+	b.approve(baseURL, baseURL+"/authorize?"+url.Values{
+		"client_id": {client.ID}, "redirect_uri": {redirectURI}, "response_type": {"code"},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])}, "code_challenge_method": {"S256"},
+	}.Encode())
+	callback := b.login(relay)
+	if callback.Host != "chatgpt.com" {
+		t.Fatalf("got %v", callback)
+	}
+	var token struct {
+		Access string `json:"access_token"`
+	}
+	resp, err = http.PostForm(baseURL+"/token", url.Values{
+		"grant_type": {"authorization_code"}, "code": {callback.Query().Get("code")}, "code_verifier": {verifier}, "client_id": {client.ID},
+	})
+	decode(resp, err, &token)
+
+	type answer struct {
+		Result struct {
+			Capabilities map[string]any
+			Events       []struct{ Delivery []string }
+		}
+	}
+	call := func(token, version, method, params string) (a answer) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", baseURL+"/mcp", strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+token)
+		if version != "" {
+			req.Header.Set("Mcp-Protocol-Version", version)
+			req.Header.Set("Mcp-Method", method)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		decode(resp, err, &a)
+		return a
+	}
+	const modern = "2026-07-28"
+	for token, want := range map[string]string{token.Access: "[webhook]", "static": "[poll push webhook]"} {
+		if a := call(token, "", "events/list", `{}`); len(a.Result.Events) != 1 || fmt.Sprint(a.Result.Events[0].Delivery) != want {
+			t.Errorf("got %+v, want %s", a, want)
+		}
+		for name, a := range map[string]answer{
+			"initialize": call(token, "", "initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"x","version":"1"}}`),
+			"server/discover": call(token, modern, "server/discover", `{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+modern+
+				`","io.modelcontextprotocol/clientInfo":{"name":"x","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}`),
+		} {
+			if a.Result.Capabilities["events"] == nil {
+				t.Errorf("%s: got %+v", name, a)
+			}
+		}
 	}
 }

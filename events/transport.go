@@ -39,7 +39,9 @@ type response struct {
 }
 
 // HTTP handles events/* requests to the MCP endpoint at path, and passes everything
-// else to next. It does not authenticate; put authentication in front of it.
+// else to next. It adds the capability that ChatGPT looks for to the answer to
+// initialize and server/discover. It does not authenticate; put authentication in
+// front of it.
 func (s *Server) HTTP(path string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != path {
@@ -57,7 +59,11 @@ func (s *Server) HTTP(path string, next http.Handler) http.Handler {
 				io.Reader
 				io.Closer
 			}{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
-			next.ServeHTTP(w, r)
+			if s.webhooks != nil && (req.Method == "initialize" || req.Method == "server/discover") {
+				serveWithCapability(w, r, next)
+			} else {
+				next.ServeHTTP(w, r)
+			}
 			return
 		}
 		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
@@ -74,7 +80,7 @@ func (s *Server) HTTP(path string, next http.Handler) http.Handler {
 			return
 		}
 		result, e := s.call(r.Context(), req.Method, req.Params)
-		writeResponse(w, statusFor(e), response{JSONRPC: "2.0", ID: req.ID, Result: result, Error: e})
+		writeResponse(w, statusFor(e), response{JSONRPC: "2.0", ID: req.ID, Result: result, Error: s.dialect(r.Context()).translate(e)})
 	})
 }
 
@@ -99,7 +105,7 @@ func (s *Server) streamHTTP(w http.ResponseWriter, r *http.Request, req request)
 		return rc.Flush()
 	}
 	if e := s.stream(r.Context(), req.ID, req.Params, send); e != nil {
-		writeResponse(w, statusFor(e), response{JSONRPC: "2.0", ID: req.ID, Error: e})
+		writeResponse(w, statusFor(e), response{JSONRPC: "2.0", ID: req.ID, Error: s.dialect(r.Context()).translate(e)})
 	} else if r.Context().Err() == nil {
 		_ = send(streamResult(req.ID))
 	}

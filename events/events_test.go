@@ -24,6 +24,11 @@ type source struct {
 	n   int
 	err error
 	age time.Duration
+
+	next    time.Duration
+	account string
+	// during runs in a check, after the state was read.
+	during func(*source)
 }
 
 func (s *source) set(f func(*source)) {
@@ -48,7 +53,10 @@ func (s *source) eventType() Type {
 			if s.err != nil {
 				return Result{}, s.err
 			}
-			res := Result{State: State{"n": strconv.Itoa(s.n)}}
+			res := Result{State: State{"n": strconv.Itoa(s.n)}, Next: s.next}
+			if s.during != nil {
+				s.during(s)
+			}
 			if prev == nil {
 				return res, nil
 			}
@@ -61,10 +69,39 @@ func (s *source) eventType() Type {
 	}
 }
 
-func testServer(t *testing.T, principal string) (*Server, *source) {
-	src := &source{}
-	return NewServer([]Type{src.eventType()}, principal, t.Logf), src
+// config returns the configuration of a server for src.
+func (s *source) config(t *testing.T) Config {
+	return Config{
+		Types: []Type{s.eventType()},
+		Logf:  t.Logf,
+		Account: func(context.Context) string {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.account
+		},
+		Dialect: func(ctx context.Context) Dialect {
+			d, _ := ctx.Value(dialectKey{}).(Dialect)
+			return d
+		},
+	}
 }
+
+func withWebhooks(c *Config) { c.Webhooks = true }
+
+func testServer(t *testing.T, options ...func(*Config)) (*Server, *source) {
+	src := &source{account: "me"}
+	cfg := src.config(t)
+	for _, option := range options {
+		option(&cfg)
+	}
+	return NewServer(cfg), src
+}
+
+// dialectKey is the context key for the X-Dialect header, which stands for the
+// authentication that tells clients apart.
+type dialectKey struct{}
+
+var openAI = []string{"X-Dialect", string(OpenAI)}
 
 // message is any JSON-RPC message that the server sends.
 type message struct {
@@ -97,10 +134,10 @@ func post(t *testing.T, url, body string, header ...string) *http.Response {
 	return resp
 }
 
-func rpc(t *testing.T, url, method, params string) message {
+func rpc(t *testing.T, url, method, params string, header ...string) message {
 	t.Helper()
 	var m message
-	resp := post(t, url, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params))
+	resp := post(t, url, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params), header...)
 	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
 		t.Fatal(err)
 	}
@@ -108,16 +145,24 @@ func rpc(t *testing.T, url, method, params string) message {
 }
 
 func httpServer(t *testing.T, s *Server) string {
-	ts := httptest.NewServer(s.HTTP("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httpServerWith(t, s, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		fmt.Fprintf(w, "next:%s", body)
-	})))
+	})
+}
+
+func httpServerWith(t *testing.T, s *Server, next http.HandlerFunc) string {
+	h := s.HTTP("/mcp", next)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), dialectKey{}, Dialect(r.Header.Get("X-Dialect")))
+		h.ServeHTTP(w, r.WithContext(ctx))
+	}))
 	t.Cleanup(func() { ts.CloseClientConnections(); ts.Close() })
 	return ts.URL + "/mcp"
 }
 
 func TestHTTPPassesOtherRequestsOn(t *testing.T) {
-	s, _ := testServer(t, "")
+	s, _ := testServer(t)
 	url := httpServer(t, s)
 	for _, body := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, `not json`, `[]`,
@@ -131,17 +176,25 @@ func TestHTTPPassesOtherRequestsOn(t *testing.T) {
 }
 
 func TestList(t *testing.T) {
-	for principal, want := range map[string]string{"": "[poll push]", "me": "[poll push webhook]"} {
-		s, _ := testServer(t, principal)
-		events := rpc(t, httpServer(t, s), "events/list", `{}`).Result["events"].([]any)
-		if got := fmt.Sprint(events[0].(map[string]any)["delivery"]); got != want {
-			t.Errorf("principal %q: delivery %s, want %s", principal, got, want)
+	for _, tc := range []struct {
+		webhooks bool
+		header   []string
+		want     string
+	}{
+		{false, nil, "[poll push]"},
+		{true, nil, "[poll push webhook]"},
+		{true, openAI, "[webhook]"},
+	} {
+		s, _ := testServer(t, func(c *Config) { c.Webhooks = tc.webhooks })
+		events := rpc(t, httpServer(t, s), "events/list", `{}`, tc.header...).Result["events"].([]any)
+		if got := fmt.Sprint(events[0].(map[string]any)["delivery"]); got != tc.want {
+			t.Errorf("webhooks %v, %v: delivery %s, want %s", tc.webhooks, tc.header, got, tc.want)
 		}
 	}
 }
 
 func TestPoll(t *testing.T) {
-	s, src := testServer(t, "")
+	s, src := testServer(t)
 	url := httpServer(t, s)
 	poll := func(cursor any, extra string) map[string]any {
 		t.Helper()
@@ -182,6 +235,14 @@ func TestPoll(t *testing.T) {
 	if bad := poll("nonsense", ""); bad["truncated"] != true || bad["cursor"] == "" || len(ids(bad)) != 0 {
 		t.Errorf("unusable cursor: got %v", bad)
 	}
+	for next, want := range map[time.Duration]time.Duration{
+		0: 10 * time.Millisecond, time.Second: minNext, 2 * time.Hour: 2 * time.Hour, 48 * time.Hour: maxNext,
+	} {
+		src.set(func(s *source) { s.next = next })
+		if got := poll(nil, "")["nextPollMs"]; got != float64(want.Milliseconds()) {
+			t.Errorf("next check in %v: got %v ms, want %v", next, got, want)
+		}
+	}
 	src.set(func(s *source) { s.age = time.Hour })
 	if old := poll(start["cursor"], `,"maxAgeMs":60000`); old["truncated"] != true || len(ids(old)) != 0 {
 		t.Errorf("maxAgeMs: got %v", old)
@@ -189,7 +250,7 @@ func TestPoll(t *testing.T) {
 }
 
 func TestErrors(t *testing.T) {
-	s, src := testServer(t, "")
+	s, src := testServer(t)
 	url := httpServer(t, s)
 	for _, tc := range []struct {
 		method, params string
@@ -216,7 +277,7 @@ func TestErrors(t *testing.T) {
 }
 
 func TestRoutingHeaders(t *testing.T) {
-	s, _ := testServer(t, "")
+	s, _ := testServer(t)
 	url := httpServer(t, s)
 	body := `{"jsonrpc":"2.0","id":1,"method":"events/poll","params":{"name":"test.counted","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`
 	version := []string{"Mcp-Protocol-Version", "2026-07-28", "Mcp-Method", "events/poll"}
@@ -282,7 +343,7 @@ func checkStream(t *testing.T, src *source, messages <-chan message, id any) {
 }
 
 func TestStreamHTTP(t *testing.T) {
-	s, src := testServer(t, "")
+	s, src := testServer(t)
 	resp := post(t, httpServer(t, s), `{"jsonrpc":"2.0","id":"s1","method":"events/stream","params":{"name":"test.counted"}}`)
 	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
 		t.Fatalf("got %s", ct)
@@ -301,7 +362,7 @@ func TestStreamHTTP(t *testing.T) {
 }
 
 func TestStreamHeartbeatAndLimit(t *testing.T) {
-	s, _ := testServer(t, "")
+	s, _ := testServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s.streams.Store(maxStreams)
@@ -332,7 +393,7 @@ func TestStreamHeartbeatAndLimit(t *testing.T) {
 }
 
 func TestStdio(t *testing.T) {
-	s, src := testServer(t, "")
+	s, src := testServer(t)
 	inR, in := io.Pipe()
 	outR, out := io.Pipe()
 	done := make(chan error, 1)
@@ -395,6 +456,7 @@ var testSecret = []byte("0123456789abcdef0123456789abcdef")
 // receiver is a webhook endpoint that verifies signatures like a real one.
 type receiver struct {
 	url    string
+	client *http.Client
 	bodies chan map[string]any
 	mu     sync.Mutex
 	status int // answer to deliveries
@@ -430,9 +492,25 @@ func newReceiver(t *testing.T, s *Server) *receiver {
 	}))
 	t.Cleanup(ts.Close)
 	r.url = ts.URL
-	s.webhooks.client = ts.Client()
-	s.webhooks.backoff = []time.Duration{time.Millisecond, time.Millisecond}
+	r.client = ts.Client()
+	r.attach(s)
 	return r
+}
+
+// attach makes s trust the receiver.
+func (r *receiver) attach(s *Server) {
+	s.webhooks.client = r.client
+	s.webhooks.backoff = []time.Duration{time.Millisecond, time.Millisecond}
+}
+
+// quiet fails if a delivery arrives.
+func (r *receiver) quiet(t *testing.T) {
+	t.Helper()
+	select {
+	case m := <-r.bodies:
+		t.Errorf("unexpected delivery: %v", m)
+	case <-time.After(100 * time.Millisecond):
+	}
 }
 
 func (r *receiver) next(t *testing.T) map[string]any {
@@ -452,7 +530,7 @@ func subscribeParams(url string, extra string) string {
 }
 
 func TestWebhook(t *testing.T) {
-	s, src := testServer(t, "me")
+	s, src := testServer(t, withWebhooks)
 	r := newReceiver(t, s)
 	url := httpServer(t, s)
 
@@ -515,15 +593,11 @@ func TestWebhook(t *testing.T) {
 		t.Error(m.Error)
 	}
 	src.set(func(s *source) { s.n = 9 })
-	select {
-	case m := <-r.bodies:
-		t.Errorf("delivery after unsubscribe: %v", m)
-	case <-time.After(100 * time.Millisecond):
-	}
+	r.quiet(t)
 }
 
 func TestWebhookRejects(t *testing.T) {
-	s, _ := testServer(t, "me")
+	s, _ := testServer(t, withWebhooks)
 	r := newReceiver(t, s)
 	url := httpServer(t, s)
 	r.set(func(r *receiver) { r.mute = true })
@@ -555,13 +629,13 @@ func TestWebhookRejects(t *testing.T) {
 }
 
 func TestWebhookExpires(t *testing.T) {
-	s, _ := testServer(t, "me")
+	s, _ := testServer(t, withWebhooks)
 	r := newReceiver(t, s)
 	rpc(t, httpServer(t, s), "events/subscribe", subscribeParams(r.url, ""))
 	h := s.webhooks
 	h.mu.Lock()
 	for _, w := range h.subs {
-		w.expires = time.Now()
+		w.Expires = time.Now()
 		w.expiry.Reset(0)
 	}
 	h.mu.Unlock()

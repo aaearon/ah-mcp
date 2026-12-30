@@ -117,6 +117,13 @@ func main() {
 	// Register all tools.
 	tools.Register(s, deps)
 
+	eventsConfig := events.Config{
+		Types:   tools.EventTypes(deps),
+		Account: func(ctx context.Context) string { return subscriberAccount(ctx, tokensPath) },
+		Dialect: eventsDialect,
+		Logf:    func(format string, args ...any) { tools.LogWarn("events", format, args...) },
+	}
+
 	ctx := context.Background()
 	appieVer := appieVersion()
 
@@ -124,7 +131,7 @@ func main() {
 	case "stdio":
 		fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] Starting in stdio mode (version: %s, appie-go: %s)\n", version, appieVer)
 		stdioSrv := server.NewStdioServer(s)
-		ev := events.NewServer(tools.EventTypes(deps), "", logEvents)
+		ev := events.NewServer(eventsConfig)
 		if err := ev.Stdio(ctx, os.Stdin, os.Stdout, stdioSrv.Listen); err != nil {
 			fmt.Fprintf(os.Stderr, "[Albert Heijn MCP] stdio server error: %v\n", err)
 			os.Exit(1)
@@ -154,11 +161,9 @@ func main() {
 			server.WithHeartbeatInterval(5*time.Second),
 			server.WithDisableLocalhostProtection(true), // rebindingGuard covers events/* too
 		)
-		principal := ""
-		if mcpToken != "" || useOAuth {
-			principal = "AH_MCP_TOKEN" // one caller: there is one AH account
-		}
-		handler := events.NewServer(tools.EventTypes(deps), principal, logEvents).HTTP("/mcp", httpSrv)
+		eventsConfig.Webhooks = mcpToken != "" || useOAuth
+		eventsConfig.WebhookFile = filepath.Join(parentDir(tokensPath), "webhooks.json")
+		handler := events.NewServer(eventsConfig).HTTP("/mcp", httpSrv)
 		if useOAuth {
 			auth, err := oauth.New(oauth.Config{
 				BaseURL:     baseURL,
@@ -193,7 +198,13 @@ func main() {
 	}
 }
 
-func logEvents(format string, args ...any) { tools.LogWarn("events", format, args...) }
+// eventsDialect returns the version of MCP Events that the client of a request speaks.
+func eventsDialect(ctx context.Context) events.Dialect {
+	if oauth.ClientHost(ctx) == "chatgpt.com" {
+		return events.OpenAI
+	}
+	return events.Current
+}
 
 // rebindingGuard protects a server without a token against DNS rebinding, where a
 // website points its own domain at this machine to read data through the user's
