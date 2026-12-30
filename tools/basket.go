@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -76,6 +77,27 @@ func getMainShoppingList(ctx context.Context, c *appie.Client) ([]mainListItem, 
 	return resp.Items, nil
 }
 
+// addToMainShoppingList adds products, by id, to what is already on the list. AH
+// sets quantities instead of adding to them, so it gets the new totals. Ticked-off
+// items are bought already and do not count.
+func addToMainShoppingList(ctx context.Context, c *appie.Client, quantities map[int]int) error {
+	current, err := getMainShoppingList(ctx, c)
+	if err != nil {
+		return err
+	}
+	totals := maps.Clone(quantities)
+	for _, it := range current {
+		if id := it.ProductDetails.Product.WebshopID; totals[id] > 0 && !it.StrikedThrough {
+			totals[id] += it.Quantity
+		}
+	}
+	items := make([]appie.ListItem, 0, len(totals))
+	for _, id := range slices.Sorted(maps.Keys(totals)) {
+		items = append(items, appie.ListItem{ProductID: id, Quantity: totals[id]})
+	}
+	return c.AddToShoppingList(ctx, items)
+}
+
 // --- ah_get_shopping_list ---
 
 func registerGetShoppingList(s *server.MCPServer, deps Deps) {
@@ -111,6 +133,7 @@ func registerGetShoppingList(s *server.MCPServer, deps Deps) {
 			Quantity       int              `json:"quantity"`
 			StrikedThrough bool             `json:"strikedthrough"`
 			Position       int              `json:"position"`
+			Description    string           `json:"description"`
 			ProductDetails v2ProductDetails `json:"productDetails"`
 		}
 		type v2Response struct {
@@ -135,7 +158,7 @@ func registerGetShoppingList(s *server.MCPServer, deps Deps) {
 		}
 		entries := make([]entry, 0, len(raw.Items))
 		for _, item := range raw.Items {
-			name := item.ProductDetails.Product.Title
+			name := cmp.Or(item.ProductDetails.Product.Title, item.Description)
 			pid := item.ProductDetails.Product.WebshopID
 			entries = append(entries, entry{
 				Position:  item.Position,
@@ -213,15 +236,11 @@ func registerAddToShoppingList(s *server.MCPServer, deps Deps) {
 			return errResult("no valid items provided (each item needs product_id > 0 and quantity > 0)"), nil
 		}
 
-		listItems := make([]appie.ListItem, 0, len(inputItems))
+		quantities := map[int]int{}
 		for _, it := range inputItems {
-			listItems = append(listItems, appie.ListItem{
-				ProductID: it.ProductID,
-				Quantity:  it.Quantity,
-			})
+			quantities[it.ProductID] += it.Quantity
 		}
-
-		if err := c.AddToShoppingList(ctx, listItems); err != nil {
+		if err := addToMainShoppingList(ctx, c, quantities); err != nil {
 			return errResult(fmt.Sprintf("Failed to add items: %v", err)), nil
 		}
 
