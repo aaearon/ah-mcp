@@ -383,10 +383,7 @@ func parseReceiptDate(s string) time.Time {
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
 		return t
 	}
-	loc, err := time.LoadLocation("Europe/Amsterdam")
-	if err != nil {
-		loc = time.UTC
-	}
+	loc := amsterdam()
 	if t, err := time.ParseInLocation("2006-01-02T15:04:05", s, loc); err == nil {
 		return t
 	}

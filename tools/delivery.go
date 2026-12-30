@@ -58,10 +58,7 @@ type deliveryDay struct {
 // formatDeliverySlots converts AH's UTC response to Dutch local dates and times.
 // A non-empty date selects that day only; otherwise the first n days are kept.
 func formatDeliverySlots(days []ahSlotDay, date string, availableOnly bool, n int) ([]deliveryDay, error) {
-	loc, err := time.LoadLocation("Europe/Amsterdam")
-	if err != nil {
-		loc = time.UTC
-	}
+	loc := amsterdam()
 	out := make([]deliveryDay, 0, len(days))
 	for _, d := range days {
 		local := d.Date.In(loc)

@@ -67,16 +67,6 @@ func getBonusSection(ctx context.Context, c *appie.Client, category, date string
 	return sec, err
 }
 
-func amsterdam() *time.Location {
-	loc, err := time.LoadLocation("Europe/Amsterdam")
-	if err != nil {
-		return time.UTC
-	}
-	return loc
-}
-
-func dutchDate(t time.Time) string { return t.In(amsterdam()).Format(time.DateOnly) }
-
 // getBonusPeriod returns the bonus period that arg means, as in pickBonusPeriod.
 func getBonusPeriod(ctx context.Context, c *appie.Client, arg string) (bonusPeriod, error) {
 	periods, err := getBonusPeriods(ctx, c)

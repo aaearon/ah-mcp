@@ -116,3 +116,18 @@ func TestQuantityItemsRejectsTheWholeCall(t *testing.T) {
 		}
 	}
 }
+
+func TestLimitArg(t *testing.T) {
+	for _, tc := range []struct {
+		arg  any
+		want int
+	}{{nil, 10}, {5, 5}, {"5", 5}, {0, 1}, {-1, 1}, {99, 30}} {
+		var req mcp.CallToolRequest
+		if tc.arg != nil {
+			req.Params.Arguments = map[string]any{"limit": tc.arg}
+		}
+		if got := limitArg(req, 10, 30); got != tc.want {
+			t.Errorf("limit %v: got %d, want %d", tc.arg, got, tc.want)
+		}
+	}
+}

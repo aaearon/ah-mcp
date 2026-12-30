@@ -107,6 +107,11 @@ func listArg[T any](req mcp.CallToolRequest, key string) ([]T, error) {
 	return list, nil
 }
 
+// limitArg reads the limit argument, kept between 1 and most.
+func limitArg(req mcp.CallToolRequest, def, most int) int {
+	return min(max(req.GetInt("limit", def), 1), most)
+}
+
 func notAuthResult() *mcp.CallToolResult {
 	return errResult("Not logged in to Albert Heijn. Connect the server again in the client's settings, or call ah_login.")
 }
